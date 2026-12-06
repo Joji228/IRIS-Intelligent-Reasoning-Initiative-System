@@ -71,7 +71,7 @@ function safeEqual(a: string, b: string): boolean {
 }
 
 type Attachment =
-  | { role: 'server' }
+  | { role: 'server'; since?: number }
   | { role: 'client'; id: string; window: number; count: number; seen?: number };
 
 export class Hub extends DurableObject<Env> {
@@ -79,19 +79,19 @@ export class Hub extends DurableObject<Env> {
     const path = new URL(req.url).pathname;
     if (path === '/link/key') {
       const key = (await this.ctx.storage.get<string>('engine-key')) ?? null;
-      return Response.json({ key, online: this.ctx.getWebSockets('server').length > 0 }, { headers: { 'cache-control': 'no-store' } });
+      return Response.json({ key, online: this.open('server') > 0, servers: this.open('server') }, { headers: { 'cache-control': 'no-store' } });
     }
     const isServer = path === '/link/server';
     const [client, socket] = Object.values(new WebSocketPair());
     if (isServer) {
       // A new engine connection replaces the old one.
-      for (const old of this.ctx.getWebSockets('server')) old.close(1012, 'replaced');
+      for (const old of this.ctx.getWebSockets('server')) close(old, 1012, 'replaced');
       this.ctx.acceptWebSocket(socket, ['server']);
-      socket.serializeAttachment({ role: 'server' } satisfies Attachment);
+      socket.serializeAttachment({ role: 'server', since: Date.now() } satisfies Attachment);
       const key = req.headers.get('X-Iris-Public-Key') ?? '';
       if (/^[A-Za-z0-9_-]{80,100}$/.test(key)) await this.ctx.storage.put('engine-key', key);
       // Clients already here start over with the (new) engine connection.
-      for (const c of this.ctx.getWebSockets('client')) c.send(JSON.stringify({ relay: 'online' }));
+      for (const c of this.ctx.getWebSockets('client')) send(c, JSON.stringify({ relay: 'online' }));
     } else {
       // One address can't take every slot (the engine also drops clients
       // that don't sign in within 20 seconds).
@@ -131,7 +131,7 @@ export class Hub extends DurableObject<Env> {
       }
       a.seen = now;
       ws.serializeAttachment(a);
-      if (!this.toServer({ c: a.id, d: message })) ws.send(JSON.stringify({ relay: 'offline' }));
+      if (!this.toServer({ c: a.id, d: message })) send(ws, JSON.stringify({ relay: 'offline' }));
       return;
     }
     // From the engine: deliver to one client (or kick it).
@@ -143,18 +143,18 @@ export class Hub extends DurableObject<Env> {
     }
     if (!frame.c) return;
     for (const c of this.ctx.getWebSockets(`client:${frame.c}`)) {
-      if (frame.kick) c.close(1008, 'closed by the server');
-      else if (typeof frame.d === 'string') c.send(frame.d);
+      if (frame.kick) close(c, 1008, 'closed by the server');
+      else if (typeof frame.d === 'string') send(c, frame.d);
     }
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
     const a = ws.deserializeAttachment() as Attachment | null;
     if (a?.role === 'client') this.toServer({ c: a.id, close: true });
-    if (a?.role === 'server' && !this.ctx.getWebSockets('server').some((s) => s !== ws)) {
+    if (a?.role === 'server' && !this.ctx.getWebSockets('server').some((s) => s !== ws && s.readyState === WebSocket.READY_STATE_OPEN)) {
       // Let clients know the server is away (they keep their connection),
       // unless this was an old connection a new one replaced.
-      for (const c of this.ctx.getWebSockets('client')) c.send(JSON.stringify({ relay: 'offline' }));
+      for (const c of this.ctx.getWebSockets('client')) send(c, JSON.stringify({ relay: 'offline' }));
     }
   }
 
@@ -176,7 +176,7 @@ export class Hub extends DurableObject<Env> {
       const a = ws.deserializeAttachment() as Attachment | null;
       if (a?.role !== 'client' || now - (a.seen ?? 0) < STALE_MS) continue;
       try {
-        ws.close(1001, 'gone quiet');
+        close(ws, 1001, 'gone quiet');
       } catch {
         // already closing
       }
@@ -186,9 +186,35 @@ export class Hub extends DurableObject<Env> {
 
   /** Sends a frame to the engine; false when it isn't connected. */
   private toServer(frame: object): boolean {
-    const [server] = this.ctx.getWebSockets('server');
-    if (!server) return false;
-    server.send(JSON.stringify(frame));
+    // The newest open one: a dead engine connection (the server crashed or lost
+    // its network without closing) can stay listed, even as open, for a while.
+    const since = (ws: WebSocket) => (ws.deserializeAttachment() as { since?: number } | null)?.since ?? 0;
+    const server = this.ctx
+      .getWebSockets('server')
+      .filter((ws) => ws.readyState === WebSocket.READY_STATE_OPEN)
+      .sort((a, b) => since(a) - since(b))
+      .pop();
+    return !!server && send(server, JSON.stringify(frame));
+  }
+}
+
+/** Sends if the socket is still open; a socket can close at any moment, and
+ *  send() on a closed one throws, which would fail the whole request. */
+function send(ws: WebSocket, data: string): boolean {
+  if (ws.readyState !== WebSocket.READY_STATE_OPEN) return false;
+  try {
+    ws.send(data);
     return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Closes without throwing on a socket that is already closed. */
+function close(ws: WebSocket, code: number, reason: string): void {
+  try {
+    ws.close(code, reason);
+  } catch {
+    // already closed
   }
 }
