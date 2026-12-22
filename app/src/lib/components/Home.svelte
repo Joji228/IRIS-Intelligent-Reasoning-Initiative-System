@@ -6,6 +6,7 @@
   import { layout } from '../layout.svelte';
   import { greeting } from '../time';
   import ApprovalDock from './ApprovalDock.svelte';
+  import AgentAvatar from './AgentAvatar.svelte';
   import AgentRow from './AgentRow.svelte';
   import Composer from './Composer.svelte';
   import CreditBadge from './CreditBadge.svelte';
@@ -47,7 +48,12 @@
     </header>
 
     <!-- With nothing else on the page the greeting sits a little above the middle -->
-    <div class={layout.list ? 'pt-[max(1.5rem,19vh)]' : 'pt-8 md:pt-12'}>
+    <div class={layout.list ? 'pt-[max(1rem,13vh)]' : 'pt-8 md:pt-12'}>
+      {#if iris && !layout.narrow}
+        <div class="mb-5 flex justify-center">
+          <AgentAvatar agent={iris} size={84} working={app.isWorking(iris.id)} waiting={app.isWaiting(iris.id)} mood={app.moods[iris.id]} activity={app.activityOf(iris.id)} sleepy={app.sleepy} />
+        </div>
+      {/if}
       <h1 class="text-[26px] font-semibold tracking-tight md:text-center md:text-[30px]">{greeting()}</h1>
       <p class="mt-1 text-[14px] md:text-center {app.pendingApprovals.length ? 'text-warn' : 'text-faint'}">{status}</p>
     </div>

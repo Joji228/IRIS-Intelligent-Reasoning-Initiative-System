@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Archive, ArrowDown, ChevronLeft, CornerDownRight, Ellipsis, ListOrdered, LoaderCircle, Paperclip, Phone, X } from '@lucide/svelte';
+  import { fold, pop } from '../motion';
   import { call } from '../call/call.svelte';
   import { Follower } from '../follow';
   import { continues, fromEngine, repeatedBelow } from '../steps';
@@ -148,7 +149,7 @@
         <span class="min-w-0">
           <span class="block truncate text-[14.5px] leading-tight font-semibold">{agent.name}</span>
           {#if app.isWaiting(agent.id)}
-            <span class="block truncate text-[11.5px] font-medium text-warn">Waiting for your approval</span>
+            <span class="block truncate text-[11.5px] font-medium text-warn">Needs your OK</span>
           {:else if app.isWorking(agent.id)}
             <span class="shimmer block truncate text-[11.5px]" title={app.detailOf(agent.id)}>{app.statusLine(agent.id)}</span>
           {/if}
@@ -194,7 +195,7 @@
         </div>
       {:else if app.messages.length === 0}
         <div class="flex flex-1 flex-col items-center justify-center px-4 pb-16 text-center md:px-6 animate-fade-in">
-          <AgentAvatar {agent} size={64} />
+          <AgentAvatar {agent} size={76} />
           <h2 class="mt-5 text-2xl font-semibold tracking-tight">{agent.role === 'new' ? 'What should I do?' : `How can ${agent.name} help?`}</h2>
           {#if agent.description}<p class="mt-1.5 text-[14px] text-muted">{agent.description}</p>{/if}
           <div class="mt-7 flex w-full max-w-md flex-col">
@@ -221,7 +222,7 @@
             {/if}
             {#if i === firstKept && app.thread?.summary && (i > 0 || !app.older)}
               <!-- Where the chat was compacted: a full-width divider, so it's easy to spot -->
-              <div class="flex flex-col items-center gap-2 animate-fade-in">
+              <div class="flex flex-col items-center gap-2">
                 <div class="flex w-full items-center gap-3">
                   <span class="h-px flex-1 bg-line"></span>
                   <button
@@ -237,7 +238,7 @@
                   <span class="h-px flex-1 bg-line"></span>
                 </div>
                 {#if showSummary}
-                  <div class="w-full rounded-xl border border-line bg-surface/60 px-4 py-3 text-[13px] text-muted animate-fade-in">
+                  <div class="w-full rounded-xl border border-line bg-surface/60 px-4 py-3 text-[13px] text-muted" transition:fold>
                     <Markdown text={app.thread.summary} />
                   </div>
                 {/if}
@@ -254,7 +255,8 @@
     </div>
     {#if away}
       <button
-        class="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line-strong bg-elevated px-3 py-1.5 text-[12px] text-muted shadow-[var(--shadow-pop)] transition hover:text-text animate-fade-in"
+        class="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line-strong bg-elevated px-3 py-1.5 text-[12px] text-muted shadow-[var(--shadow-pop)] transition hover:text-text"
+        transition:pop={{ from: 'bottom' }}
         onclick={follower.stick}
       >
         <ArrowDown size={13} /> Latest

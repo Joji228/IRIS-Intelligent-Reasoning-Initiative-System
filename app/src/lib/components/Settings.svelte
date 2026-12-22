@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { glide } from '../motion';
   import { busy } from '../press';
   import {
     Activity,
@@ -935,7 +936,7 @@
                 {@const value = key === 'main' ? c.main : c.other}
                 <div class="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 last:mb-0">
                   <div class="min-w-28 flex-1 text-[13px] text-muted">{who}</div>
-                  <div class="segmented" role="radiogroup" aria-label="{who}: compact at">
+                  <div class="segmented" use:glide role="radiogroup" aria-label="{who}: compact at">
                     {#each c.steps as step (step)}
                       <button
                         role="radio"
@@ -1587,7 +1588,7 @@
                   {/if}
                 </div>
               </div>
-              <div class="segmented" role="radiogroup" aria-label="Auto mode for {a.name}">
+              <div class="segmented" use:glide role="radiogroup" aria-label="Auto mode for {a.name}">
                 {#each modes as m (m.id)}
                   <button role="radio" aria-checked={own === m.id} class={own === m.id ? 'on' : ''} onclick={() => own !== m.id && app.setAgentAuto(a.id, m.id)}>
                     {m.id === 'off' ? 'Ask' : m.id === 'careful' ? 'Careful' : 'Full'}
@@ -1852,7 +1853,7 @@
               <button class="btn-ghost ml-auto text-[12px]" onclick={removeLogin}>Remove</button>
             </div>
           {/if}
-          <div class="flex flex-wrap gap-2">
+          <div class="flex flex-wrap gap-2 max-sm:flex-col">
             <input class="input min-w-36 flex-1" bind:value={loginUser} placeholder="Username" autocomplete="off" />
             <input
               class="input min-w-36 flex-1"

@@ -3,6 +3,7 @@
   // the window itself) passes the items; dangerous ones ask once more inline.
   import { Info } from '@lucide/svelte';
   import { tick } from 'svelte';
+  import { pop } from '../motion';
   import { tip } from '../tooltip';
   import { app, type MenuItem } from '../app.svelte';
 
@@ -49,7 +50,8 @@
 {#if app.menu}
   <div
     bind:this={el}
-    class="fixed z-[60] w-max max-w-[calc(100vw-12px)] min-w-52 rounded-xl border border-line-strong bg-elevated p-1 shadow-[var(--shadow-pop)] animate-pop-in"
+    class="fixed z-[60] w-max max-w-[calc(100vw-12px)] min-w-52 rounded-xl border border-line-strong bg-elevated p-1 shadow-[var(--shadow-pop)]"
+    transition:pop={{ from: 'top left', duration: 130 }}
     style:left="{pos.x}px"
     style:top="{pos.y}px"
     role="menu"

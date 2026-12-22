@@ -151,7 +151,9 @@
         return;
       }
 
-      var W = 320, H = 170, L = 6, Rr = 6, T = 18, B = 22, iw = W - L - Rr, ih = H - T - B;
+      // Drawn at the size it is shown, so its text stays the size of the rest.
+      var wide = el.clientWidth || 320;
+      var W = Math.max(280, Math.min(760, wide)), H = W > 460 ? 210 : 170, L = 6, Rr = 6, T = 18, B = 22, iw = W - L - Rr, ih = H - T - B;
       function y(x) { return T + ih - (x - min) / (max - min) * ih; }
       var svg = '<line x1="' + L + '" x2="' + (W - Rr) + '" y1="' + y(0) + '" y2="' + y(0) + '" stroke="' + v('line-strong') + '"/>';
       var step = iw / n;
@@ -171,7 +173,7 @@
           }
         });
       } else {
-        var groups = series.length, bw = Math.min(36, step * 0.7 / groups);
+        var groups = series.length, bw = Math.min(W > 460 ? 56 : 36, step * 0.7 / groups);
         series.forEach(function (s, k) {
           s.forEach(function (x, i) {
             var cx = L + step * i + step / 2 - (groups * bw) / 2 + k * bw;

@@ -63,7 +63,7 @@
         >
       {/each}
     </div>
-    <p class="hint">You can change anything afterwards (right-click the orb → Edit agent).</p>
+    <p class="hint">You can change anything afterwards (⋯ in its chat → Edit agent).</p>
   </div>
 
   {#snippet footer()}

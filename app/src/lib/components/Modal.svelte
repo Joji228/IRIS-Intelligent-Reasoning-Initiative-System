@@ -1,6 +1,7 @@
 <script lang="ts">
   import { X } from '@lucide/svelte';
   import type { Snippet } from 'svelte';
+  import { dim, pop } from '../motion';
 
   let {
     title,
@@ -19,11 +20,13 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div
-  class="fixed inset-0 z-40 flex items-center justify-center bg-black/55 backdrop-blur-[3px] md:p-6 animate-fade-in"
+  class="fixed inset-0 z-40 flex items-center justify-center bg-black/60 md:p-6"
+  transition:dim|global
   onclick={(e) => e.target === e.currentTarget && onclose()}
 >
   <div
-    class="flex max-h-full w-full flex-col overflow-hidden border-line-strong bg-panel shadow-[var(--shadow-pop)] max-md:h-full max-md:max-w-none! md:rounded-2xl md:border animate-pop-in"
+    class="flex max-h-full w-full flex-col overflow-hidden border-line-strong bg-panel shadow-[var(--shadow-pop)] max-md:h-full max-md:max-w-none! md:rounded-2xl md:border"
+    transition:pop|global
     style:max-width="{width}px"
     role="dialog"
     aria-modal="true"

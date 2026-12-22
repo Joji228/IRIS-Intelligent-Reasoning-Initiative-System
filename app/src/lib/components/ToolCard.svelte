@@ -22,6 +22,7 @@
     Wrench,
     X,
   } from '@lucide/svelte';
+  import { fold } from '../motion';
   import { app } from '../app.svelte';
   import { untrack } from 'svelte';
   import DiffText from './DiffText.svelte';
@@ -96,7 +97,7 @@
     <ChevronRight size={14} class="shrink-0 text-faint transition-transform {open ? 'rotate-90' : ''}" />
   </button>
   {#if open}
-    <div class="mt-1 mb-2.5 space-y-2 animate-fade-in">
+    <div class="mt-1 mb-2.5 space-y-2" transition:fold>
       {#if step.auto_approved}
         <div class="flex items-center gap-1.5 text-[12px] text-accent-hi">
           <ShieldCheck size={13} /> Auto-approved by the safety check: {step.auto_approved}

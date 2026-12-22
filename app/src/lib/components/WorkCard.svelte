@@ -3,6 +3,7 @@
   // the team: creating agents, handing out tasks, waiting on them) folded into
   // one quiet line with a live status. Click it to see every step.
   import { ChevronRight, CircleAlert, LoaderCircle, ShieldAlert, Users, Wrench } from '@lucide/svelte';
+  import { fold } from '../motion';
   import { app } from '../app.svelte';
   import { noteOf, stepTitle } from '../steps';
   import type { Round } from '../types';
@@ -166,7 +167,7 @@
     <ChevronRight size={14} class="shrink-0 text-faint transition-transform {open ? 'rotate-90' : ''}" />
   </button>
   {#if open}
-    <div class="mt-1 ml-[15px] border-l border-line-strong pl-3 animate-fade-in">
+    <div class="mt-1 ml-[15px] border-l border-line-strong pl-3" transition:fold>
       {#each rounds as round, i (i)}
         {#if round.reasoning}<Thinking text={round.reasoning} live={live && i === rounds.length - 1 && !round.content && !round.tools.length} />{/if}
         {#if round.content}<div class="my-1.5 text-[13.5px] text-muted"><Markdown text={round.content} /></div>{/if}

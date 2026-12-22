@@ -156,10 +156,9 @@ pub fn image_data_url(path: &Path) -> Option<String> {
 
 // ---- PDFs ---------------------------------------------------------------------------
 //
-// The PDF parser (lopdf through pdf-extract) aborts the whole process on some
-// hostile files (very deeply nested objects overflow the stack, which cannot
-// be caught), and no fixed release exists yet. So PDFs are never parsed in the
-// engine itself: a copy of the engine runs as a short-lived worker
+// A PDF parser meets hostile files, and a stack overflow in one aborts the whole
+// process and cannot be caught (lopdf does exactly that on very deeply nested
+// objects). So PDFs are never parsed in the engine itself: a copy of the engine runs as a short-lived worker
 // (`iris-engine --extract-pdf <file>`) under a time limit, and if it dies the
 // engine only loses that one file's text.
 

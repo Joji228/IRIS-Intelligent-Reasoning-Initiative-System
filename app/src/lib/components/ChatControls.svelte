@@ -4,6 +4,7 @@
   // Thinking and model change the app-wide default (the same as Settings → Models), unless
   // this agent has its own (set in its editor): then only that one.
   import { Archive } from '@lucide/svelte';
+  import { glide, pop } from '../motion';
   import { app, type AutoMode } from '../app.svelte';
   import { formatTokens, knownContextWindow, modelName, modelVersion } from '../format';
   import { tip } from '../tooltip';
@@ -107,7 +108,8 @@
 
   {#if open}
     <div
-      class="absolute top-full right-0 z-30 mt-2 w-[21rem] space-y-5 rounded-2xl border border-line-strong bg-elevated p-4 shadow-[var(--shadow-pop)] animate-pop-in max-sm:fixed max-sm:top-14 max-sm:right-3 max-sm:left-3 max-sm:w-auto"
+      class="absolute top-full right-0 z-30 mt-2 w-[21rem] space-y-5 rounded-2xl border border-line-strong bg-elevated p-4 shadow-[var(--shadow-pop)] max-sm:fixed max-sm:top-14 max-sm:right-3 max-sm:left-3 max-sm:w-auto"
+      transition:pop={{ from: 'top right' }}
       role="dialog"
       aria-label="Chat settings"
     >
@@ -138,7 +140,7 @@
         <h3 class="mb-2 flex justify-between text-[12.5px] font-medium">
           Running commands <span class="font-normal text-faint">{agent.name}{agent.role === 'main' ? ' and its team' : ''}</span>
         </h3>
-        <div class="segmented w-full" role="radiogroup" aria-label="Running commands">
+        <div class="segmented w-full" use:glide role="radiogroup" aria-label="Running commands">
           {#each modes as m (m.id)}
             <button class="flex-1 {own === m.id ? 'on' : ''}" role="radio" aria-checked={own === m.id} onclick={() => own !== m.id && app.setAgentAuto(agent.id, m.id)}>{m.short}</button>
           {/each}

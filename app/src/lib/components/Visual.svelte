@@ -5,6 +5,7 @@
   // network. It only tells us its height and any error.
   import { Code, Maximize2, Sparkles, X } from '@lucide/svelte';
   import { getContext } from 'svelte';
+  import { dim, pop } from '../motion';
   import { frameUrl, visualTheme, VISUAL_SEND } from '../visual';
 
   let { title, html, closed }: { title: string; html: string; closed: boolean } = $props();
@@ -13,6 +14,7 @@
   let showCode = $state(false);
   let full = $state(false);
   let height = $state(0);
+  let fullDrawn = $state(false);
   let error = $state<string | null>(null);
   const sendToChat = getContext<((text: string) => void) | undefined>(VISUAL_SEND);
   let lastSend = 0;
@@ -36,7 +38,7 @@
       const d = e.data;
       if (!d || typeof d !== 'object') return;
       if (d.type === 'ready') {
-        node.contentWindow?.postMessage({ type: 'render', html, theme: visualTheme() }, '*');
+        render();
       } else if (d.type === 'size' && typeof d.height === 'number') {
         onSize(Math.max(0, Math.ceil(d.height)));
       } else if (d.type === 'send') {
@@ -45,8 +47,16 @@
         error = String(d.message ?? 'error').slice(0, 200);
       }
     }
+    // (Its "ready" could be missed; it takes only the first of these.)
+    const render = () => node.contentWindow?.postMessage({ type: 'render', html, theme: visualTheme() }, '*');
     window.addEventListener('message', onmessage);
-    return { destroy: () => window.removeEventListener('message', onmessage) };
+    node.addEventListener('load', render);
+    return {
+      destroy() {
+        window.removeEventListener('message', onmessage);
+        node.removeEventListener('load', render);
+      },
+    };
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -64,7 +74,7 @@
       <button type="button" class:on={showCode} onclick={() => (showCode = !showCode)} aria-label="Show code" title="Show code">
         <Code size={15} />
       </button>
-      <button type="button" onclick={() => (full = true)} aria-label="Open full screen" title="Open full screen">
+      <button type="button" onclick={() => ((fullDrawn = false), (full = true))} aria-label="Open full screen" title="Open full screen">
         <Maximize2 size={15} />
       </button>
     {/if}
@@ -81,6 +91,7 @@
         sandbox="allow-scripts"
         referrerpolicy="no-referrer"
         scrolling={height > MAX_HEIGHT ? 'yes' : 'no'}
+        class:drawn={height > 0}
         use:frame={(h) => { if (h > 0) height = h; }}
       ></iframe>
       {#if height === 0 && !error}
@@ -93,8 +104,8 @@
 
 {#if full}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="fixed inset-0 z-40 flex items-center justify-center bg-black/55 backdrop-blur-[3px] md:p-6 animate-fade-in" onclick={(e) => e.target === e.currentTarget && (full = false)}>
-    <div class="flex h-full w-full max-w-[960px] flex-col overflow-hidden bg-bg shadow-[var(--shadow-pop)] md:rounded-2xl md:border md:border-line-strong animate-pop-in" role="dialog" aria-modal="true" aria-label={title || 'Visual'}>
+  <div class="fixed inset-0 z-40 flex items-center justify-center bg-black/60 md:p-6" transition:dim onclick={(e) => e.target === e.currentTarget && (full = false)}>
+    <div class="flex h-full w-full max-w-[960px] flex-col overflow-hidden bg-bg shadow-[var(--shadow-pop)] md:rounded-2xl md:border md:border-line-strong" transition:pop|global role="dialog" aria-modal="true" aria-label={title || 'Visual'}>
       <div class="flex items-center gap-2.5 border-b border-line px-4 py-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
         <Sparkles size={16} class="text-accent-hi" />
         <h2 class="flex-1 truncate text-[16px] font-semibold tracking-tight">{title || 'Visual'}</h2>
@@ -102,7 +113,7 @@
           <X size={18} />
         </button>
       </div>
-      <iframe class="flex-1 w-full border-0" title={title || 'Visual'} src={frameUrl()} sandbox="allow-scripts" referrerpolicy="no-referrer" use:frame={() => {}}></iframe>
+      <iframe class="flex-1 w-full border-0" title={title || 'Visual'} src={frameUrl()} sandbox="allow-scripts" referrerpolicy="no-referrer" class:drawn={fullDrawn} use:frame={() => (fullDrawn = true)}></iframe>
     </div>
   </div>
 {/if}
@@ -143,6 +154,9 @@
   .visual-head button.on { color: var(--c-accent-hi); }
   .visual-body { position: relative; transition: height 0.2s ease; }
   .visual-body iframe { display: block; width: 100%; height: 100%; border: 0; }
+  /* An empty frame is white, whatever the theme: it shows once there is something in it. */
+  iframe { opacity: 0; transition: opacity 0.25s ease; }
+  iframe.drawn { opacity: 1; }
   .visual-wait {
     display: grid;
     place-items: center;

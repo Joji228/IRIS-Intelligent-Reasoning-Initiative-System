@@ -2,6 +2,7 @@
   // The agent's to-do list for a longer job, ticked off as it goes. Once the reply is over
   // it folds into one line.
   import { Check, ChevronRight, Circle, CircleSlash, ListChecks, LoaderCircle } from '@lucide/svelte';
+  import { fold } from '../motion';
   import type { PlanStep } from '../steps';
 
   let { plan, live }: { plan: PlanStep[]; live: boolean } = $props();
@@ -22,7 +23,7 @@
     <ChevronRight size={14} class="shrink-0 text-faint transition-transform {open ? 'rotate-90' : ''}" />
   </button>
   {#if open}
-    <ul class="mt-0.5 mb-1.5 ml-[15px] space-y-1 border-l border-line-strong pl-3.5">
+    <ul class="mt-0.5 mb-1.5 ml-[15px] space-y-1 border-l border-line-strong pl-3.5" transition:fold>
       {#each plan as s, i (i)}
         <li class="flex items-start gap-2 text-[13.5px] {s.status === 'doing' ? 'text-text' : s.status === 'todo' ? 'text-muted' : 'text-faint'}">
           <span class="mt-[3px] shrink-0">

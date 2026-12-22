@@ -113,7 +113,7 @@
             <div class="mt-3 flex items-center gap-2">
               {#if agent && card.tool === 'run_command' && !app.autoFor(agent)}
                 <button class="-ml-1 flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12.5px] text-faint transition hover:bg-hover hover:text-text" onclick={allowSafe} use:tip={'Approve this one, and from now on ask only about commands that could do damage'}>
-                  <ShieldCheck size={14} class="shrink-0" /> <span class="truncate">Always allow safe ones</span>
+                  <ShieldCheck size={14} class="shrink-0" /> <span class="truncate"><span class="max-sm:hidden">Always allow</span><span class="sm:hidden">Allow</span> safe ones</span>
                 </button>
               {/if}
               <span class="flex-1"></span>

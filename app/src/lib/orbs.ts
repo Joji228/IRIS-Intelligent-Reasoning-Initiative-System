@@ -30,6 +30,8 @@ export interface Face {
   r: [number, number, number, number, number];
   /** Brows: none, or [left rotate°, right rotate°, lift] (lift < 0 raises them). */
   brows?: [number, number, number];
+  /** Where the head turns: [x, y, tilt°]. Left out, it follows the eyes (`lookOf`). */
+  head?: [number, number, number];
 }
 
 const eye = (sx = 1, sy = 1, rot = 0, dx = 0, dy = 0): Face['l'] => [sx, sy, rot, dx, dy];
@@ -39,7 +41,7 @@ export const FACES = {
   soft: { eyes: 'open', l: eye(1, 0.86, 0, 0, 0.4), r: eye(1, 0.86, 0, 0, 0.4) },
   glanceLeft: { eyes: 'open', l: eye(1, 1, 0, -2, 0), r: eye(0.94, 1, 0, -2, 0) },
   glanceRight: { eyes: 'open', l: eye(0.94, 1, 0, 2, 0), r: eye(1, 1, 0, 2, 0) },
-  curious: { eyes: 'open', l: eye(1.08, 1.1, 0, 0.6, -0.4), r: eye(0.96, 0.78, 0, 0.6, 0.4), brows: [-6, 10, -1.4] },
+  curious: { eyes: 'open', l: eye(1.08, 1.1, 0, 0.6, -0.4), r: eye(0.96, 0.78, 0, 0.6, 0.4), brows: [-6, 10, -1.4], head: [1, -0.6, 5] },
   wide: { eyes: 'open', l: eye(1.12, 1.12), r: eye(1.12, 1.12), brows: [-8, 8, -2.2] },
   pondering: { eyes: 'open', l: eye(0.95, 0.9, 0, 1.8, -2.4), r: eye(0.95, 0.9, 0, 1.8, -2.4), brows: [-10, 0, -1.6] },
   ponderLeft: { eyes: 'open', l: eye(0.95, 0.9, 0, -1.8, -2.2), r: eye(0.95, 0.9, 0, -1.8, -2.2), brows: [0, 10, -1.6] },
@@ -56,11 +58,21 @@ export const FACES = {
   sad: { eyes: 'open', l: eye(1, 0.6, 14, 0, 1.4), r: eye(1, 0.6, -14, 0, 1.4), brows: [-18, 18, -0.6] },
   starry: { eyes: 'star', l: eye(), r: eye(), brows: [-8, 8, -2] },
   dizzy: { eyes: 'cross', l: eye(), r: eye(), brows: [-14, 14, -0.8] },
-  squeezed: { eyes: 'closed', l: eye(1, 1, 12), r: eye(1, 1, -12), brows: [18, -18, 1] },
+  squeezed: { eyes: 'closed', l: eye(1, 1, 12), r: eye(1, 1, -12), brows: [18, -18, 1], head: [0, 0.8, 0] },
   smirk: { eyes: 'open', l: eye(1, 0.62, 0, 0.8, 0.6), r: eye(1.04, 0.95, 0, 0.8, 0), brows: [6, 12, -0.8] },
   drowsy: { eyes: 'open', l: eye(1, 0.36, 0, 0, 1.4), r: eye(1, 0.36, 0, 0, 1.4) },
-  asleep: { eyes: 'closed', l: eye(), r: eye() },
+  asleep: { eyes: 'closed', l: eye(), r: eye(), head: [-0.6, 1.8, 0] },
+  bliss: { eyes: 'closed', l: eye(1, 1, -8), r: eye(1, 1, 8), brows: [-8, 8, -1.8] },
+  upLeft: { eyes: 'open', l: eye(1, 1, 0, -2, -2), r: eye(0.94, 1, 0, -2, -2), brows: [-6, 6, -1.8] },
+  upRight: { eyes: 'open', l: eye(0.94, 1, 0, 2, -2), r: eye(1, 1, 0, 2, -2), brows: [-6, 6, -1.8] },
+  lookDown: { eyes: 'open', l: eye(1, 0.9, 0, 0, 2), r: eye(1, 0.9, 0, 0, 2) },
+  dazed: { eyes: 'cross', l: eye(0.9, 0.9), r: eye(0.9, 0.9), brows: [-10, 10, -1.6], head: [0, 0.6, -5] },
 } satisfies Record<string, Face>;
+
+/** Where the head points for a face: the way the eyes look, a bit less far. */
+export function lookOf(f: Face): readonly [number, number, number] {
+  return f.head ?? [((f.l[3] + f.r[3]) / 2) * 1.1, ((f.l[4] + f.r[4]) / 2) * 0.7, 0];
+}
 
 export type FaceName = keyof typeof FACES;
 
@@ -71,14 +83,14 @@ export const POOLS: Record<OrbState, FaceName[]> = {
   thinking: ['pondering', 'ponderLeft', 'soft', 'pondering'],
   searching: ['curious', 'glanceLeft', 'wide', 'glanceRight', 'focused'],
   reading: ['readingL', 'readingR'],
-  working: ['focused', 'determined', 'focused', 'glanceRight'],
+  working: ['focused', 'determined', 'focused', 'readingR', 'readingL'],
   team: ['neutral', 'happy', 'glanceLeft'],
-  reviewing: ['suspicious', 'focused'],
+  reviewing: ['suspicious', 'focused', 'suspicious', 'readingR'],
   waiting: ['lookUp', 'worried', 'lookUp', 'soft'],
   designing: ['curious', 'wide', 'happy', 'pondering'],
   compacting: ['squeezed', 'determined', 'squeezed', 'focused'],
   celebrate: ['happy', 'starry', 'proud', 'wink'],
-  failed: ['dizzy', 'sad', 'worried'],
+  failed: ['dizzy', 'sad', 'worried', 'sad'],
   unread: ['wide', 'happy', 'curious'],
   spawn: ['starry', 'happy'],
   spin: ['happy'],
@@ -97,35 +109,56 @@ export const HOLD: Partial<Record<OrbState, number>> = {
 };
 
 /** A small thing an orb with nothing to do does now and then: a movement (`act-…` in
- *  AgentAvatar), for how long, and the face it makes. Between them it rests. */
+ *  AgentAvatar; some are faces only), how long it takes, and the faces it makes on the way.
+ *  Between them it rests. */
 export interface Act {
   name: string;
   ms: number;
-  face?: FaceName;
+  /** [when in ms, which face], in order. Left out, it keeps the face it has. */
+  faces?: [number, FaceName][];
   /** How often it comes up, against the others. */
   weight: number;
 }
 
 export const ACTS: Act[] = [
-  { name: 'blink', ms: 240, weight: 9 },
+  { name: 'blink', ms: 260, weight: 9 },
   { name: 'blink2', ms: 520, weight: 3 },
-  { name: 'look', ms: 2300, weight: 5 },
+  { name: 'look', ms: 2400, faces: [[0, 'glanceLeft'], [900, 'glanceRight'], [1900, 'neutral']], weight: 4 },
+  { name: 'wonder', ms: 2600, faces: [[0, 'upRight'], [1100, 'upLeft'], [2100, 'soft']], weight: 2 },
   { name: 'drift', ms: 4200, weight: 2 },
-  { name: 'turn', ms: 2200, weight: 3 },
-  { name: 'tilt', ms: 1700, face: 'curious', weight: 3 },
-  { name: 'twinkle', ms: 1100, weight: 3 },
-  { name: 'orbit', ms: 1500, face: 'lookUp', weight: 2 },
-  { name: 'hop', ms: 850, face: 'happy', weight: 1.5 },
-  { name: 'sway', ms: 1800, face: 'happy', weight: 1.5 },
-  { name: 'peek', ms: 1500, face: 'smirk', weight: 1.5 },
-  { name: 'yawn', ms: 1900, face: 'squeezed', weight: 0.8 },
+  { name: 'tilt', ms: 1800, faces: [[0, 'curious']], weight: 3 },
+  { name: 'twinkle', ms: 1100, weight: 2 },
+  { name: 'orbit', ms: 1900, faces: [[0, 'glanceRight'], [300, 'lookDown'], [750, 'glanceLeft'], [1200, 'lookUp'], [1650, 'neutral']], weight: 2.5 },
+  { name: 'hop', ms: 900, faces: [[0, 'happy']], weight: 1.5 },
+  { name: 'hula', ms: 2400, faces: [[0, 'happy'], [1900, 'proud']], weight: 1.5 },
+  { name: 'peek', ms: 2100, faces: [[0, 'neutral'], [500, 'glanceLeft'], [980, 'glanceRight'], [1450, 'wide']], weight: 1.5 },
+  { name: 'spin', ms: 1300, faces: [[0, 'neutral'], [440, 'happy']], weight: 1.5 },
+  { name: 'comet', ms: 1500, faces: [[0, 'upLeft'], [550, 'lookUp'], [850, 'upRight'], [1300, 'starry']], weight: 1.5 },
+  { name: 'hum', ms: 2600, faces: [[0, 'bliss'], [2100, 'happy']], weight: 1.2 },
+  { name: 'yawn', ms: 2500, faces: [[0, 'drowsy'], [650, 'squeezed'], [1750, 'drowsy'], [2200, 'soft']], weight: 1 },
+  { name: 'doze', ms: 2900, faces: [[0, 'drowsy'], [900, 'asleep'], [1920, 'wide'], [2550, 'neutral']], weight: 0.8 },
+  { name: 'sneeze', ms: 1300, faces: [[0, 'worried'], [380, 'squeezed'], [780, 'dazed'], [1100, 'neutral']], weight: 0.5 },
 ];
 
-/** Picks the next act; `x` is a random number from 0 to 1. */
-export function pickAct(x: number): Act {
-  let left = x * ACTS.reduce((n, a) => n + a.weight, 0);
-  for (const a of ACTS) if ((left -= a.weight) <= 0) return a;
-  return ACTS[0];
+const acts = (...names: string[]) => ACTS.filter((a) => names.includes(a.name));
+
+/** With a reply to read: it tries to catch your eye. */
+export const NUDGES: Act[] = [
+  { name: 'nudge', ms: 1100, faces: [[0, 'wide'], [600, 'happy']], weight: 5 },
+  ...acts('hop', 'blink'),
+];
+
+/** When it is pressed. */
+export const POKES: Act[] = [
+  { name: 'squish', ms: 750, faces: [[0, 'squeezed'], [220, 'happy']], weight: 5 },
+  ...acts('hop', 'spin', 'hula', 'sneeze'),
+];
+
+/** Picks an act; `x` is a random number from 0 to 1. */
+export function pickAct(from: Act[], x: number): Act {
+  let left = x * from.reduce((n, a) => n + a.weight, 0);
+  for (const a of from) if ((left -= a.weight) <= 0) return a;
+  return from[0];
 }
 
 const SEARCH = ['web_search', 'web_fetch', 'search_chats', 'search_files', 'code_search', 'search_apps', 'browser_open', 'browser_click', 'browser_type', 'browser_scroll', 'browser_back', 'browser_login'];

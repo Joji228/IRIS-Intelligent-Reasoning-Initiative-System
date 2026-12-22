@@ -11,6 +11,7 @@
 
 # Binary
 *.png binary
+*.webp binary
 *.ico binary
 *.icns binary
 

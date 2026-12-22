@@ -354,7 +354,10 @@ impl OpenAiCompatible {
         if let Some(t) = opts.temperature {
             body["temperature"] = json!(t);
         }
-        if let Some(n) = opts.max_tokens {
+        // Without thinking DeepSeek stops at 8K tokens unless told otherwise, which cuts a long
+        // file in half; with thinking its own default is 64K or more.
+        let quick_deepseek = self.base_url.contains("deepseek") && opts.reasoning == Reasoning::Off;
+        if let Some(n) = opts.max_tokens.or(quick_deepseek.then_some(DEEPSEEK_MAX_OUTPUT)) {
             body["max_tokens"] = json!(n);
         }
         if !opts.tools.is_empty() {
@@ -413,6 +416,8 @@ impl OpenAiCompatible {
     }
 }
 
+/// The longest answer asked of DeepSeek without thinking (its default with thinking).
+const DEEPSEEK_MAX_OUTPUT: u32 = 65_536;
 /// How long a reply may go without a single byte (keep-alive comments count)
 /// before it is given up on.
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
@@ -466,6 +471,10 @@ where
     }
     if !done && out.finish_reason.is_none() {
         return Err(ProviderError::Stream("the connection closed before the answer was complete".into()));
+    }
+    // DeepSeek's words for "I had to stop halfway": half an answer isn't one, so it is asked again.
+    if matches!(out.finish_reason.as_deref(), Some("insufficient_system_resource" | "aborted")) {
+        return Err(ProviderError::Stream("the provider was overloaded and stopped halfway".into()));
     }
     Ok(out)
 }
@@ -780,6 +789,10 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("closed before the answer was complete"), "{err}");
         assert_eq!(got, "Half an ans", "what arrived was still passed on");
+        // Nor is one the provider itself broke off, even though the stream ended properly.
+        let chunks = sse(&[r#"{"choices":[{"delta":{"content":"Half"},"finish_reason":"insufficient_system_resource"}]}"#, "[DONE]"]);
+        let err = read_events(futures_util::stream::iter(chunks), Duration::from_secs(5), &mut |_| {}).await.unwrap_err();
+        assert!(err.is_transient(), "{err}");
         // An empty stream is no answer either.
         assert!(read_events(futures_util::stream::iter(Vec::<Result<Vec<u8>, ProviderError>>::new()), Duration::from_secs(5), &mut |_| {}).await.is_err());
     }
@@ -868,6 +881,9 @@ mod tests {
         assert!(body(other, Reasoning::Provider).get("reasoning_effort").is_none());
 
         assert_eq!(body(deepseek, Reasoning::Off)["thinking"]["type"], "disabled");
+        assert_eq!(body(deepseek, Reasoning::Off)["max_tokens"], 65_536);
+        assert!(body(deepseek, Reasoning::High).get("max_tokens").is_none());
+        assert!(body(other, Reasoning::Off).get("max_tokens").is_none());
         assert_eq!(body(deepseek, Reasoning::Medium)["thinking"]["type"], "enabled");
         assert_eq!(body(deepseek, Reasoning::Medium)["reasoning_effort"], "high");
         assert_eq!(body(deepseek, Reasoning::Max)["reasoning_effort"], "max");

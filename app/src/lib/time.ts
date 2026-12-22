@@ -46,16 +46,6 @@ export function newDay(a: number, b: number): boolean {
   return startOfDay(a) !== startOfDay(b);
 }
 
-/** Section label for grouping threads by recency. */
-export function dayGroup(ms: number, now = Date.now()): string {
-  const today = startOfDay(now);
-  if (ms >= today) return 'Today';
-  if (ms >= today - DAY) return 'Yesterday';
-  if (ms >= today - 7 * DAY) return 'Previous 7 days';
-  if (ms >= today - 30 * DAY) return 'Previous 30 days';
-  return 'Older';
-}
-
 export function greeting(now = new Date()): string {
   const h = now.getHours();
   if (h < 5) return 'Working late';

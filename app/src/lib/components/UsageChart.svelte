@@ -3,6 +3,7 @@
   // 7 days and the whole range. A switch shows tokens, money or both (both: bars
   // for tokens, a line for money). Hover or tap a day for its breakdown.
   import { LoaderCircle } from '@lucide/svelte';
+  import { glide } from '../motion';
   import { app } from '../app.svelte';
   import { formatTokens } from '../format';
   import type { UsageDaily, UsageDay } from '../types';
@@ -97,7 +98,7 @@
 
 <div class="space-y-4">
   <div class="flex flex-wrap items-center gap-2">
-    <div class="segmented" role="radiogroup" aria-label="Show">
+    <div class="segmented" use:glide role="radiogroup" aria-label="Show">
       {#each [['tokens', 'Tokens'], ['money', 'Money'], ['both', 'Both']] as [id, label] (id)}
         <button
           role="radio"
@@ -110,7 +111,7 @@
         >
       {/each}
     </div>
-    <div class="segmented ml-auto" role="radiogroup" aria-label="Range">
+    <div class="segmented ml-auto" use:glide role="radiogroup" aria-label="Range">
       {#each [14, 30, 90] as r (r)}
         <button
           role="radio"
@@ -222,7 +223,7 @@
 
   {#if data}
     <p class="hint">
-      {Math.round(data.cache_rate * 100)}% of input came from DeepSeek's cache, which costs a fraction of new input.
+      {#if data.days.some((d) => d.cached)}{Math.round(data.cache_rate * 100)}% of input came from DeepSeek's cache, which costs a fraction of new input.{/if}
       {#if data.prices}
         Prices for {data.prices.model}: ${data.prices.cached} cached / ${data.prices.input} new input / ${data.prices.output} output
         per 1M tokens at peak hours (01–04 and 06–10 UTC on weekdays), half the rest of the time.

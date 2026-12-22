@@ -408,11 +408,6 @@ export const ABILITY_GROUPS = [
   },
 ] as const;
 
-/** Which ability groups an agent has switched on. */
-export function abilitiesOf(tools: string[]): string[] {
-  return ABILITY_GROUPS.filter((g) => g.tools.some((t) => tools.includes(t))).map((g) => g.name);
-}
-
 export interface Device {
   id: string;
   name: string;

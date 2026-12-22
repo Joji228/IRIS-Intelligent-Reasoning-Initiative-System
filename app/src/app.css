@@ -200,18 +200,10 @@ select:focus-visible {
   outline: none;
 }
 
-.rainbow-text {
-  background: var(--rainbow);
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
 /* Animated rainbow ring around an agent avatar while it is working. */
 .working-ring {
   position: absolute;
-  inset: -3px;
+  inset: min(-3px, -7%);
   border-radius: inherit;
   padding: 2px;
   /* A rainbow tail fading to nothing, so the spin is easy to see. */
@@ -307,7 +299,7 @@ select:focus-visible {
 /* Pulsing amber ring: the agent is paused, waiting for the user's approval. */
 .waiting-ring {
   position: absolute;
-  inset: -3px;
+  inset: min(-3px, -7%);
   border-radius: inherit;
   border: 2px solid var(--c-warn);
   animation: waiting-pulse 1.4s ease-in-out infinite;
@@ -405,21 +397,39 @@ select:focus-visible {
   @apply text-text;
 }
 .segmented > button.on {
-  @apply bg-elevated font-medium text-text;
+  @apply font-medium text-text;
+}
+.segmented:not(.glides) > button.on,
+.segmented-pill {
+  @apply bg-elevated;
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.25), 0 0 0 1px var(--c-line-strong);
+}
+/* The one highlight, gliding to the chosen button (lib/motion.ts `glide`). */
+.segmented.glides {
+  position: relative;
+}
+.segmented.glides > button {
+  position: relative;
+  z-index: 1;
+}
+.segmented-pill {
+  @apply absolute top-0 left-0 rounded-lg;
+  transition:
+    transform 260ms cubic-bezier(0.3, 1.1, 0.4, 1),
+    width 260ms cubic-bezier(0.3, 1.1, 0.4, 1);
 }
 .segmented > button:active {
   transform: scale(0.94);
 }
 /* The Animations setting: Off, or Follow Windows when Windows asks for less motion. */
 :root[data-motion='off'] :is(.btn-primary, .btn-ghost, .btn-outline, .btn-danger, .choice, .settings-tab, .segmented > button),
-:root[data-motion='off'] :is(.settings-pane) {
+:root[data-motion='off'] :is(.settings-pane, .bubble-in, .animate-fade-in, .animate-pop-in) {
   transform: none !important;
   animation: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
   :root[data-motion='system'] :is(.btn-primary, .btn-ghost, .btn-outline, .btn-danger, .choice, .settings-tab, .segmented > button),
-  :root[data-motion='system'] :is(.settings-pane) {
+  :root[data-motion='system'] :is(.settings-pane, .bubble-in, .animate-fade-in, .animate-pop-in) {
     transform: none !important;
     animation: none !important;
   }
@@ -435,6 +445,18 @@ select:focus-visible {
 }
 .btn-danger {
   @apply btn text-danger hover:bg-danger-soft;
+}
+
+/* Your own message leaves the box and settles in the chat. */
+.bubble-in {
+  animation: bubble-in 280ms cubic-bezier(0.2, 0.9, 0.3, 1.1);
+  transform-origin: 100% 100%;
+}
+@keyframes bubble-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
 }
 
 /* ---- press feedback (lib/press.ts) ------------------------------------- */

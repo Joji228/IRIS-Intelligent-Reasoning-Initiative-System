@@ -11,6 +11,9 @@ use crate::{api::AppState, config, events::Event, tools};
 
 /// Messages kept word for word after a compaction.
 const KEEP_RECENT: usize = 6;
+/// A chat of many short messages is compacted at this many, however few tokens they are:
+/// a request holds only so many (see `chat.rs`), and none should drop out unsummarized.
+pub const MAX_LIVE: usize = 400;
 /// The choices for when chats compact (Settings → Models). Every step an agent
 /// takes re-sends the whole chat, so a bigger context costs more per step and is
 /// slower; Iris, who coordinates and is talked to most, keeps more by default.
@@ -91,16 +94,16 @@ pub async fn compact(
     let thread = st.store.get_thread(thread_id).map_err(|e| e.to_string())?.ok_or("the chat is gone")?;
     let all = st.store.list_messages(thread_id).map_err(|e| e.to_string())?;
     let override_window = st.defaults.read().unwrap().context_window;
-    if !force {
+    let live: Vec<&Message> = all
+        .iter()
+        .filter(|m| m.created_at > thread.summary_until && m.status != MessageStatus::Streaming)
+        .collect();
+    if !force && live.len() <= MAX_LIVE {
         let limit = threshold(model, override_window, chosen_for(st, agent));
         if (last_context(&all) as u64) < limit {
             return Ok(false);
         }
     }
-    let live: Vec<&Message> = all
-        .iter()
-        .filter(|m| m.created_at > thread.summary_until && m.status != MessageStatus::Streaming)
-        .collect();
     if live.len() <= KEEP_RECENT {
         return Ok(false);
     }

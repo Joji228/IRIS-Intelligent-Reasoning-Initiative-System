@@ -2,7 +2,7 @@
 // Careful, Full auto), that the thinking levels differ, and that long chats are summarized
 // without forgetting. Same engine set-up as run.mjs; every command here is harmless.
 //
-//   node behaviour.mjs --engine C:\path\iris-engine.exe --only approvals|thinking|compaction
+//   node behaviour.mjs --engine C:\path\iris-engine.exe --only approvals|thinking|compaction|provider
 import { api, arg, data, sleep, start, stop, watchEvents } from './engine.mjs';
 import fs from 'node:fs';
 
@@ -151,6 +151,32 @@ async function thinking() {
   for (const r of rows) note(`Thinking ${r.level}`, r.level === 'off' ? r.thought === 0 : r.thought > 0, `${r.thought} characters of thought, ${r.written} tokens written, ${Math.round(r.seconds)} s, ${r.right} of ${PUZZLES.length} right`);
 }
 
+/** What depends on how the provider is asked: its cache (what was sent before costs a fraction, but
+ *  only while the start of the request stays the same) and room for a long answer. */
+async function provider() {
+  const say = async (a, text, seconds = 90) => {
+    const n = (await a.chat()).messages.length;
+    await a.say(text);
+    return until(async () => { const x = await a.chat(); return !x.running && x.messages.length >= n + 2 && x; }, seconds);
+  };
+  const a = await agent('Cache', 'full');
+  const used = async () => { const d = (await api('GET', '/v1/usage/daily?days=1')).days.at(-1); return [d.input, d.cached]; };
+  // A chat with some history: that is what must not be paid for in full again.
+  const history = Array.from({ length: 900 }, (_, i) => `Line ${i}: the ${['pump', 'valve', 'sensor', 'relay'][i % 4]} in room ${(i * 7) % 91} read ${(i * 37) % 1000}.`).join('\n');
+  await say(a, `Here is a log, just say OK.\n${history}`);
+  const before = await used();
+  // The provider needs a few seconds to store what it read. The clock moves on meanwhile.
+  for (const q of ['Name a colour.', 'Name a fruit.', 'Name a planet.', 'Name a river.']) { await sleep(20000); await say(a, q); }
+  const [input, cached] = (await used()).map((v, k) => v - before[k]);
+  note('A chat that goes on is read from the cache', cached / input > 0.85, `${Math.round((100 * cached) / input)}% of ${input} tokens`);
+
+  const b = await agent('Long', 'full', 'off');
+  const c = await say(b, 'With one single write_file call write numbers.md: 420 numbered lines, each "N. " and then a different sentence of about 20 words about the sea. No commands, no scripts: write every line out yourself. Then say done.', 400);
+  const file = c?.messages.flatMap((m) => m.rounds ?? []).flatMap((r) => r.tools).filter((x) => x.name === 'write_file') ?? [];
+  const lines = file.map((x) => { try { return (JSON.parse(x.arguments).content ?? '').trim().split('\n').length; } catch { return -1; } });
+  note('A long file is written whole, thinking off', !!c && file.some((x) => x.status === 'done') && !file.some((x) => x.status === 'error'), `${c?.messages.at(-1).completion_tokens} tokens written; ${file.map((x, i) => `${x.status} (${x.output.slice(0, 60)}, ${lines[i]} lines)`).join('; ') || 'no file'}`);
+}
+
 /** Long chats: summarized by themselves at the limit, once, and nothing important is lost. */
 async function compaction() {
   const seen = [];
@@ -200,6 +226,7 @@ try {
   if (only === 'approvals') for (const [name, f] of Object.entries(approvals)) jobs.push(f().then(([ok, d]) => note(name, ok, d), (e) => note(name, false, e.message)));
   if (only === 'compaction') jobs.push(compaction());
   if (only === 'thinking') jobs.push(thinking());
+  if (only === 'provider') jobs.push(provider());
   await Promise.all(jobs);
   console.log(results.join('\n'));
 } finally {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { CalendarClock, Check, CircleAlert, CircleCheck, ClipboardList, Copy, FileText, RotateCcw } from '@lucide/svelte';
   import { Phone, Rocket, Sparkles, Square, Telescope, Volume2 } from '@lucide/svelte';
+  import { untrack } from 'svelte';
   import { splitDetails } from '../details';
   import { app } from '../app.svelte';
   import { voice } from '../voice.svelte';
@@ -95,6 +96,9 @@
   const workRounds = $derived(
     rounds.slice(0, finalIdx).filter((r) => !said.includes(r)).map((r) => (r.tools.some((t) => t.name === 'update_plan') ? { ...r, tools: r.tools.filter((t) => t.name !== 'update_plan') } : r)),
   );
+  // Only a message that is new comes in moving, not every one of a chat being opened.
+  const fresh = untrack(() => Date.now() - message.created_at < 10_000);
+  const enter = fresh ? 'animate-fade-in' : '';
   let copied = $state(false);
 
   async function copy() {
@@ -112,14 +116,14 @@
 
 {#if routineName !== null}
   <!-- A routine woke the agent -->
-  <div class="flex justify-center animate-fade-in">
+  <div class="flex justify-center {enter}">
     <span class="flex items-center gap-1.5 rounded-full bg-surface px-3 py-1 text-[11.5px] text-faint" title={message.content}>
       <CalendarClock size={12} class="text-accent-hi" /> Routine “{routineName}”
     </span>
   </div>
 {:else if task}
   <!-- Another agent (usually Iris) handed this agent a task -->
-  <div class="flex gap-3 animate-fade-in">
+  <div class="flex gap-3 {enter}">
     {#if taskAgent}<AgentAvatar agent={taskAgent} size={28} still />{/if}
     <div class="min-w-0 max-w-[min(42rem,100%)] flex-1">
       <div class="mb-1 flex items-center gap-1.5 text-[12px] text-faint">
@@ -137,7 +141,7 @@
   </div>
 {:else if message.role === 'user' && message.content.startsWith(SETUP_PREFIX)}
   <!-- A summoned orb took on its job (and what Iris let it use) -->
-  <div class="flex justify-center animate-fade-in">
+  <div class="flex justify-center {enter}">
     <span class="flex max-w-[min(36rem,90%)] items-start gap-1.5 rounded-2xl bg-surface px-3.5 py-1.5 text-[11.5px] leading-relaxed text-faint">
       <Sparkles size={12} class="mt-0.5 shrink-0 text-accent-hi" />
       <span>{message.content.slice(SETUP_PREFIX.length).replace(' Now do the user\'s request above.', '').trim()}</span>
@@ -145,7 +149,7 @@
   </div>
 {:else if message.role === 'user' && message.content.startsWith(RELEASE_PREFIX)}
   <!-- The engine telling the Developer how an update went -->
-  <div class="flex justify-center animate-fade-in">
+  <div class="flex justify-center {enter}">
     <span class="flex max-w-[min(36rem,90%)] items-start gap-1.5 rounded-2xl bg-surface px-3.5 py-1.5 text-[11.5px] leading-relaxed text-faint" title={message.content}>
       <Rocket size={12} class="mt-0.5 shrink-0 {/FAILED|never reported/.test(message.content) ? 'text-danger' : 'text-success'}" />
       <span>{message.content.slice(RELEASE_PREFIX.length).split('\n')[0].split('. ')[0].trim()}.</span>
@@ -153,7 +157,7 @@
   </div>
 {:else if message.role === 'user' && message.content.startsWith(UPDATE_PREFIX)}
   <!-- The engine bringing the coordinator back once a delegated task is done -->
-  <div class="flex justify-center animate-fade-in">
+  <div class="flex justify-center {enter}">
     <span class="flex items-center gap-1.5 rounded-full bg-surface px-3 py-1 text-[11.5px] text-faint">
       <CircleCheck size={12} class="text-success" />
       {message.content.slice(UPDATE_PREFIX.length).split(' has finished')[0].trim()} finished its task
@@ -161,7 +165,7 @@
   </div>
 {:else if message.role === 'user'}
   {#if message.attachments?.length}
-    <div class="-mb-2 flex flex-wrap justify-end gap-2 animate-fade-in">
+    <div class="-mb-2 flex flex-wrap justify-end gap-2 {enter}">
       {#each message.attachments as a (a.id)}
         {#if a.kind === 'image' && app.api}
           {#await app.api.attachmentSrc(message.thread_id, a.id) then src}
@@ -185,7 +189,7 @@
   {@const deep = message.content.startsWith(RESEARCH_PREFIX)}
   {@const call = message.content.startsWith(VOICE_PREFIX)}
   <!-- The user's own bubble (right); its time and Copy show on hover -->
-  <div class="group flex items-end justify-end gap-1 animate-fade-in" id="msg-{message.id}">
+  <div class="group flex items-end justify-end gap-1 {fresh ? 'bubble-in' : ''}" id="msg-{message.id}">
     <span class="mb-2 text-[11px] text-faint opacity-0 transition group-hover:opacity-100">{clockTime(message.created_at)}</span>
     <button
       class="mb-0.5 rounded-md p-1.5 text-faint opacity-0 transition group-hover:opacity-100 hover:bg-hover hover:text-text"
@@ -205,7 +209,7 @@
   {/if}
 {:else if message.role === 'assistant'}
   <!-- The agent's reply sits straight on the page; whose chat this is stands in the header -->
-  <div class="group animate-fade-in {grouped ? '-mt-4' : ''}" id="msg-{message.id}">
+  <div class="group {enter} {grouped ? '-mt-4' : ''}" id="msg-{message.id}">
     <div class="min-w-0">
 
       {#if compact}

@@ -170,6 +170,8 @@ class IrisApp {
   /** API credit left at the default provider (DeepSeek), if it reports one. */
   balance = $state<Balance | null>(null);
   balanceError = $state('');
+  /** The provider has no credit to show (a local server, say). */
+  balanceNone = $state(false);
   balanceUpdated = $state(0);
   balanceLoading = $state(false);
   private balanceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -396,9 +398,11 @@ class IrisApp {
     try {
       this.balance = await this.api.balance(provider);
       this.balanceError = '';
+      this.balanceNone = false;
       this.balanceUpdated = Date.now();
     } catch (e) {
       this.balance = null;
+      this.balanceNone = e instanceof ApiError && e.status === 501;
       this.balanceError = e instanceof ApiError && e.status === 412 ? 'Add an API key' : e instanceof Error ? e.message : String(e);
     } finally {
       this.balanceLoading = false;

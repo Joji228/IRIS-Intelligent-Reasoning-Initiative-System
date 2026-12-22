@@ -24,9 +24,12 @@ use crate::{
     tools::{self, ToolContext},
 };
 
-/// Safety cap on messages sent per request; long chats are compacted (see
-/// `compact.rs`) well before this matters.
-const MAX_HISTORY: usize = 120;
+/// Safety cap on messages sent per request; long chats are compacted (see `compact.rs`)
+/// before this matters. Past it the oldest go `HISTORY_STEP` at a time: dropping one or two
+/// with every reply would change the start of every request, and the provider charges in full
+/// for everything after the first thing that changed.
+const MAX_HISTORY: usize = crate::compact::MAX_LIVE + 100;
+const HISTORY_STEP: usize = 100;
 /// Tool rounds per reply. After the last one the model is asked once more,
 /// with tools switched off, for a final answer from what it has.
 const MAX_ROUNDS: usize = 25;
@@ -143,6 +146,12 @@ fn mode_instructions(research: bool, voice: bool) -> &'static str {
 const WRAP_UP_NOTE: &str = "[Note from I.R.I.S.] You have used every tool step allowed for this reply. Do not \
 call any more tools. Give your final answer now from what you have found so far, and say briefly what you \
 could not check yet.";
+/// Added when the model hit its output limit: in the middle of its text, or of a step.
+const CUT_OFF_NOTE: &str = "[Note from I.R.I.S.] Your last message was cut off: it was longer than one message can be. \
+If you were answering, go on exactly where it stopped, without repeating anything. If you were starting a step (such \
+as writing a long file), it was not run: do it in smaller parts.";
+/// How often a reply may be cut off and go on.
+const MAX_CUT_OFFS: u32 = 3;
 /// Added when a reply ends while its own plan still has open steps (once per reply).
 fn open_steps_note(open: &[&str]) -> String {
     format!(
@@ -503,6 +512,18 @@ struct Totals {
     context: Option<i64>,
 }
 
+impl Totals {
+    fn add(&mut self, u: &iris_providers::Usage) {
+        if let Some(hit) = u.prompt_cache_hit_tokens {
+            self.cached_tokens = Some(self.cached_tokens.unwrap_or(0) + i64::from(hit));
+        }
+        self.prompt_tokens += i64::from(u.prompt_tokens);
+        self.completion_tokens += i64::from(u.completion_tokens);
+        self.reported = true;
+        self.context = Some(i64::from(u.prompt_tokens) + i64::from(u.completion_tokens));
+    }
+}
+
 /// The provider and model a reply is using right now.
 struct Conn {
     provider_name: String,
@@ -575,6 +596,7 @@ impl Reply<'_> {
         // Where this reply's own steps start in `history`, and whether it already compacted.
         let mut base = history.len();
         let mut compacted_mid_reply = false;
+        let mut cut_offs = 0;
         if self.resumed {
             // What was waiting for the user's approval is put to them again.
             for call in std::mem::take(&mut self.ask_again) {
@@ -666,14 +688,25 @@ impl Reply<'_> {
             if let Some(u) = &done.usage {
                 if let Some(hit) = u.prompt_cache_hit_tokens {
                     info!("{}: {} prompt tokens, {hit} from cache", self.agent.name, u.prompt_tokens);
-                    totals.cached_tokens = Some(totals.cached_tokens.unwrap_or(0) + i64::from(hit));
                 }
-                totals.prompt_tokens += i64::from(u.prompt_tokens);
-                totals.completion_tokens += i64::from(u.completion_tokens);
-                totals.reported = true;
-                totals.context = Some(i64::from(u.prompt_tokens) + i64::from(u.completion_tokens));
+                totals.add(u);
             }
             totals.model = done.model.clone().or_else(|| Some(conn.model.clone()));
+
+            // ---- cut off at the output limit: a step it was still writing can't be run ----
+            let mut done = done;
+            if done.finish_reason.as_deref() == Some("length") {
+                done.tool_calls.retain(|c| serde_json::from_str::<serde_json::Value>(&c.arguments).is_ok());
+                cut_offs += 1;
+                if done.tool_calls.is_empty() && cut_offs <= MAX_CUT_OFFS {
+                    warn!("{}: the answer was cut off at the output limit", self.agent.name);
+                    let said = if content.is_empty() { "(cut off)".into() } else { content };
+                    history.push(ChatMessage::assistant(said, reasoning, Vec::new()));
+                    history.push(ChatMessage::new(Role::User, CUT_OFF_NOTE));
+                    round += 1;
+                    continue;
+                }
+            }
 
             // ---- a final answer ends the reply ----
             if done.tool_calls.is_empty() {
@@ -772,10 +805,7 @@ impl Reply<'_> {
             Some(Err(e)) => self.finish(MessageStatus::Error, Some(e.to_string()), totals),
             Some(Ok(done)) => {
                 if let Some(u) = &done.usage {
-                    totals.prompt_tokens += i64::from(u.prompt_tokens);
-                    totals.completion_tokens += i64::from(u.completion_tokens);
-                    totals.reported = true;
-                    totals.context = Some(i64::from(u.prompt_tokens) + i64::from(u.completion_tokens));
+                    totals.add(u);
                 }
                 if self.rounds[round].content.trim().is_empty() {
                     return self.finish(
@@ -1441,9 +1471,9 @@ impl Reply<'_> {
                 MessageRole::System => false,
             })
             .collect();
-        let skip = past.len().saturating_sub(MAX_HISTORY);
+        let skip = too_old(past.len());
 
-        let mut history = Vec::with_capacity(MAX_HISTORY * 2 + 1);
+        let mut history = Vec::with_capacity((past.len() - skip) * 2 + 1);
         history.push(ChatMessage::new(Role::System, system_prompt(self.state, self.agent, self.thread_id, conn, self.research, self.voice)));
         // Attachments: images from the last few messages that have them, the
         // full text of files in the last two; older ones shortened.
@@ -1493,6 +1523,11 @@ impl Reply<'_> {
         }
         Ok(history)
     }
+}
+
+/// How many of a chat's oldest messages are left out of a request.
+fn too_old(messages: usize) -> usize {
+    messages.saturating_sub(MAX_HISTORY).div_ceil(HISTORY_STEP) * HISTORY_STEP
 }
 
 /// When a message was sent, as its last line. The model gets the time from here: a clock in
@@ -1916,6 +1951,27 @@ mod tests {
             .collect();
         assert_eq!(results.iter().map(|r| r.0).collect::<Vec<_>>(), ["search_files0", "get_time1", "write_file2", "read_file3"]);
         assert_eq!((results[0].1, results[3].1), ("Nothing found.", "two"), "the read waited for the write before it");
+    }
+
+    #[tokio::test]
+    async fn an_answer_cut_off_at_the_limit_goes_on() {
+        // Half a sentence, then half a step: neither ends the reply, and the half step isn't run.
+        let half = stream(serde_json::json!({"tool_calls": [{"index": 0, "id": "w", "function": {"name": "write_file", "arguments": "{\"path\": \"a.txt\", \"content\": \"abc"}}]}), "length");
+        let (st, asked) = fake_model(vec![stream(serde_json::json!({ "content": "The first half" }), "length"), half, says("and the second.")]).await;
+        let m = answer(&st, "tell me everything").await;
+        assert_eq!(m.status, MessageStatus::Complete, "{:?}", m.error);
+        assert_eq!(m.content, "The first half\n\nand the second.");
+        assert!(m.rounds.iter().all(|r| r.tools.is_empty()), "{:?}", m.rounds);
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 3);
+        assert!(asked[1]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().contains("cut off"));
+    }
+
+    #[test]
+    fn the_oldest_messages_go_in_steps_so_the_start_stays_the_same() {
+        assert_eq!((too_old(0), too_old(180), too_old(MAX_HISTORY)), (0, 0, 0));
+        assert_eq!(too_old(MAX_HISTORY + 1), too_old(MAX_HISTORY + HISTORY_STEP));
+        assert!(MAX_HISTORY + 1 - too_old(MAX_HISTORY + 1) > MAX_HISTORY / 2);
     }
 
     #[tokio::test]

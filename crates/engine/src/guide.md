@@ -49,7 +49,7 @@ I.R.I.S. (Intelligent Reasoning & Initiative System) is a self-hosted team of AI
 
 ## Compaction
 - Long chats are compacted: older messages become a short summary the agent keeps as memory, and the messages themselves stay visible in the app. A line in the chat marks where it happened ("N earlier messages summarized · Show summary").
-- When: Settings → Models & providers → "Chat length before compacting", with its own point for Iris (default 256k tokens) and for the other agents (default 64k): 32k, 64k, 128k, 256k, 512k or 1M. DeepSeek can hold 1M, but every step an agent takes sends the whole chat again, so longer chats cost more per step and are slower; the point always leaves some room in the model's window. It happens before the next reply and also in the middle of a long run of steps.
+- When: Settings → Models & providers → "Chat length before compacting", with its own point for Iris (default 256k tokens) and for the other agents (default 64k): 32k, 64k, 128k, 256k, 512k or 1M. DeepSeek can hold 1M, but every step an agent takes sends the whole chat again, so longer chats cost more per step and are slower; the point always leaves some room in the model's window. It happens before the next reply and also in the middle of a long run of steps. A chat of more than 400 messages is compacted too, however short they are.
 - The small ring on the chat settings button fills towards that point. On demand: type /compact in the message box, "Summarize older messages now" in the chat settings, or the agent menu → Compact the chat. While it runs the chat shows "Summarizing older messages…" at the bottom, then how many were summarized; Stop works meanwhile.
 
 ## Routines
@@ -93,7 +93,7 @@ Keys and tokens live only on the server (secrets folder) and are never shown to 
 ## Troubleshooting
 - "Your server is offline": the server is off, asleep or Remote access is off; it reconnects by itself.
 - Replies fail with a provider error: check the key and credit in Settings → Models & providers, or set a fallback model.
-- An agent seems stuck waiting: it may be waiting for an approval (yellow "Waiting for your approval"); approve or deny it in the chat or on the home screen.
+- An agent seems stuck waiting: it may be waiting for an approval (yellow "Needs your OK"); approve or deny it in the chat or on the home screen.
 - Answers feel shallow or slow: adjust the thinking effort slider.
 
 ## Shortcuts

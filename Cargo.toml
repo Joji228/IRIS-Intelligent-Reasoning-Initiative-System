@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "app/src-tauri"]
 
 [workspace.package]
-version = "0.3.13"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 authors = ["Joji228"]
@@ -24,7 +24,7 @@ url = "2"
 # 0.12 with the OS TLS stack (SChannel on Windows): no CMake/NASM needed to build.
 regex = "1"
 base64 = "0.22"
-pdf-extract = "0.9"
+pdf-extract = "0.12"
 tokio-tungstenite = { version = "0.29", features = ["native-tls"] }
 # I.R.I.S. Link encryption (link.rs) and the PC login password hash.
 p256 = { version = "0.13", features = ["ecdh"] }

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { Archive, ArrowUp, FileText, LoaderCircle, Mic, Paperclip, Plus, Square, Telescope, X } from '@lucide/svelte';
+  import { pop } from '../motion';
   import { app } from '../app.svelte';
   import { inWebLink } from '../connection';
   import { draftFor, putBack } from '../drafts.svelte';
@@ -210,7 +211,7 @@
 >
   {#if suggestions.length}
     <!-- Slash commands (Enter or Tab runs the highlighted one) -->
-    <div class="absolute right-3 bottom-full left-3 mb-2 overflow-hidden rounded-2xl border border-line-strong bg-elevated p-1 shadow-[var(--shadow-pop)] animate-pop-in" role="listbox">
+    <div class="absolute right-3 bottom-full left-3 mb-2 overflow-hidden rounded-2xl border border-line-strong bg-elevated p-1 shadow-[var(--shadow-pop)]" transition:pop={{ from: 'bottom' }} role="listbox">
       {#each suggestions as c, i (c.name)}
         <button
           class="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left {i === picked ? 'bg-hover' : 'hover:bg-hover/60'}"
@@ -272,7 +273,7 @@
         <Plus size={19} class="transition-transform {adding ? 'rotate-45' : ''}" />
       </button>
       {#if adding}
-        <div class="absolute bottom-full left-0 z-20 mb-2 w-72 rounded-2xl border border-line-strong bg-elevated p-1.5 shadow-[var(--shadow-pop)] animate-pop-in" role="menu">
+        <div class="absolute bottom-full left-0 z-20 mb-2 w-72 rounded-2xl border border-line-strong bg-elevated p-1.5 shadow-[var(--shadow-pop)]" transition:pop={{ from: 'bottom left' }} role="menu">
           {@render addItem(Paperclip, 'Photos or files', 'You can also paste or drop them', () => picker?.click())}
           {@render addItem(Telescope, 'Deep research', 'Reads many sources, writes a cited report; slower', () => {
             draft.research = true;

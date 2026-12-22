@@ -13,7 +13,7 @@
   const preview = $derived(app.previews[agent.id]);
 
   const line = $derived.by((): { text: string; tone: 'busy' | 'warn' | 'plain' | 'me' } => {
-    if (waiting) return { text: 'Waiting for your approval', tone: 'warn' };
+    if (waiting) return { text: 'Needs your OK', tone: 'warn' };
     if (working) return { text: app.statusLine(agent.id), tone: 'busy' };
     if (!preview) return { text: agent.description || 'No messages yet', tone: 'plain' };
     // Notes the engine posted as "user" messages read as who sent them, not "You:".
