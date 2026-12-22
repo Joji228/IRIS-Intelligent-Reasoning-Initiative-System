@@ -38,18 +38,8 @@ export function thought(text: string, live = false): string {
   return whole.at(-1) ?? (live ? '' : (parts.at(-1) ?? ''));
 }
 
-/** The command a step ran, on one line. */
-export function commandOf(step: Pick<ToolStep, 'name' | 'arguments'>): string {
-  if (step.name !== 'run_command') return '';
-  try {
-    const c = (JSON.parse(step.arguments || '{}') as Record<string, unknown>).command;
-    return typeof c === 'string' ? c.replace(/\s+/g, ' ').trim() : '';
-  } catch {
-    return '';
-  }
-}
-
-/** What the agent says a command does, in a few words ("Check free disk space"). */
+/** What the agent says a command does, in a few words ("Checking free disk space"); the engine
+ *  works it out when the agent doesn't. */
 export function purposeOf(args: string): string {
   try {
     const p = (JSON.parse(args || '{}') as Record<string, unknown>).purpose;
@@ -59,10 +49,11 @@ export function purposeOf(args: string): string {
   }
 }
 
-/** What goes dimmed next to a command's title: its purpose, or its text if it has none. */
-export function noteOf(step: ToolStep): string {
+/** What goes dimmed next to a command's title: what it was for, if the title doesn't say so.
+ *  Never the command itself: that is one click away. */
+export function noteOf(step: Pick<ToolStep, 'name' | 'status' | 'summary' | 'arguments'>): string {
   const purpose = step.name === 'run_command' ? purposeOf(step.arguments) : '';
-  return purpose === stepTitle(step) ? '' : purpose || commandOf(step);
+  return purpose === stepTitle(step) ? '' : purpose;
 }
 
 /** What an approval would let through, in full: the command, or the tool's input. */

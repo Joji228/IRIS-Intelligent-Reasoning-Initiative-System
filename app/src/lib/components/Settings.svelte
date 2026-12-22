@@ -43,7 +43,7 @@
   import { renderSVG } from 'uqr';
   import { app, type SettingsTab } from '../app.svelte';
   import { modelName, modelVersion } from '../format';
-  import { commandOf, stepTitle } from '../steps';
+  import { noteOf, stepTitle } from '../steps';
   import { clockTime, listTime, relativeTime } from '../time';
   import { tip } from '../tooltip';
   import { type Device, type UpdateStatus, type LinkStatus, type Pairing, type Limits, type Provider, type ResponseStyle, type Routine, type SearchStatus, type Skill, type McpServer, type VaultAccount, type ToolLogEntry } from '../types';
@@ -1719,9 +1719,9 @@
                 }}
               >
                 <AgentAvatar {agent} size={20} still />
-                <span class="flex min-w-0 flex-1 items-baseline gap-2" title={e.summary}>
-                  <span class="truncate text-muted {commandOf(step) ? 'shrink-0' : ''}">{stepTitle(step)}</span>
-                  {#if commandOf(step)}<span class="min-w-0 truncate font-mono text-[12px] text-faint">{commandOf(step)}</span>{/if}
+                <span class="flex min-w-0 flex-1 items-baseline gap-2" title={stepTitle(step)}>
+                  <span class="truncate text-muted {noteOf(step) ? 'shrink-0' : ''}">{stepTitle(step)}</span>
+                  {#if noteOf(step)}<span class="min-w-0 truncate text-[12.5px] text-faint">{noteOf(step)}</span>{/if}
                 </span>
                 {#if e.status !== 'done'}<span class="shrink-0 rounded-full px-2 py-0.5 text-[11px] {chipFor(e).style}">{chipFor(e).label}</span>{/if}
                 {#if e.duration_ms >= 1000}<span class="shrink-0 text-[11.5px] text-faint tabular-nums max-sm:hidden">{(e.duration_ms / 1000).toFixed(1)}s</span>{/if}

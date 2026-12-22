@@ -1884,7 +1884,11 @@ async fn audit_log(
     State(st): State<AppState>,
     Query(q): Query<AuditQuery>,
 ) -> ApiResult<Json<Vec<iris_core::ToolLogEntry>>> {
-    Ok(Json(st.store.list_tool_log(q.limit.clamp(1, 1000))?))
+    let mut log = st.store.list_tool_log(q.limit.clamp(1, 1000))?;
+    for e in log.iter_mut() {
+        e.arguments = crate::tools::plain::with_purpose(&e.tool, std::mem::take(&mut e.arguments));
+    }
+    Ok(Json(log))
 }
 
 #[derive(Deserialize)]

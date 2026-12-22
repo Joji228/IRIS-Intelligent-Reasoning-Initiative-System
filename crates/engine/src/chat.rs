@@ -100,6 +100,8 @@ pub fn lighten(rounds: &mut [Round]) {
         r.reasoning = tools::shorten(&r.reasoning, LIVE_OUTPUT_CHARS / 2);
     }
     for step in rounds.iter_mut().flat_map(|r| r.tools.iter_mut()) {
+        // (Commands from before they came with a description get one.)
+        step.arguments = tools::plain::with_purpose(&step.name, std::mem::take(&mut step.arguments));
         if step.output.len() > LIVE_OUTPUT_CHARS {
             step.output = tools::shorten(&step.output, LIVE_OUTPUT_CHARS);
         }
@@ -731,6 +733,7 @@ impl Reply<'_> {
                     if c.id.is_empty() {
                         c.id = format!("call_{}", new_id());
                     }
+                    c.arguments = tools::plain::with_purpose(&c.name, c.arguments);
                     c
                 })
                 .collect();
@@ -865,7 +868,7 @@ impl Reply<'_> {
             self.begin_step(round, call);
         }
         self.publish();
-        let what = format!("{} (and {} more)", tools::describe(&calls[0]), calls.len() - 1);
+        let what = format!("{} (and {} more)", tools::plain::doing(&calls[0]), calls.len() - 1);
         self.state.set_activity(self.thread_id, &calls[0].name, &what);
 
         let (st, me, thread, tainted) = (self.state, self.agent, self.thread_id, self.read_web);
@@ -969,7 +972,14 @@ impl Reply<'_> {
                         reasoning.push_str(&s);
                         held.1.push_str(&s);
                     }
-                    Delta::ToolCallStarted { .. } => return send(&mut held),
+                    Delta::ToolCallStarted { name, .. } => {
+                        // Writing a whole file takes a while: say so already. (A command waits
+                        // for its own words.)
+                        if name != "run_command" {
+                            self.state.set_activity(self.thread_id, &name, "");
+                        }
+                        return send(&mut held);
+                    }
                 }
                 if sent.is_none_or(|t| t.elapsed() >= DELTA_EVERY) {
                     sent = Some(std::time::Instant::now());
@@ -999,7 +1009,7 @@ impl Reply<'_> {
     ) -> Option<String> {
         let mut started = now_ms();
         let idx = self.begin_step(round, call);
-        self.state.set_activity(self.thread_id, &call.name, &tools::describe(call));
+        self.state.set_activity(self.thread_id, &call.name, &tools::plain::doing(call));
 
         // Going in circles: the same call would only bring the same answer.
         if self.times_repeated(call) >= REPEATS_STOPPED {
@@ -1029,7 +1039,7 @@ impl Reply<'_> {
         let mut why_ask = None;
         let mode = self.state.auto_mode_for(self.agent);
         if allowed && call.name == "run_command" && mode != crate::api::AutoMode::Off {
-            self.state.set_activity(self.thread_id, "reviewing", &tools::describe(call));
+            self.state.set_activity(self.thread_id, "reviewing", &tools::plain::doing(call));
             let command = serde_json::from_str::<serde_json::Value>(&call.arguments)
                 .ok()
                 .and_then(|v| v["command"].as_str().map(str::to_owned))
@@ -1068,7 +1078,7 @@ impl Reply<'_> {
                     why_ask = Some(reason);
                 }
             }
-            self.state.set_activity(self.thread_id, &call.name, &tools::describe(call));
+            self.state.set_activity(self.thread_id, &call.name, &tools::plain::doing(call));
         }
         if let Some(reason) = &auto {
             let reason = reason.clone();
@@ -1086,15 +1096,16 @@ impl Reply<'_> {
                 || self.leak_note(call).is_some()
                 || crate::browser::needs_approval(self.state, &self.agent.id, call, mode).await)
         {
-            self.state.set_activity(self.thread_id, "waiting", &tools::describe(call));
+            self.state.set_activity(self.thread_id, "waiting", &tools::plain::doing(call));
             let why = why_ask.unwrap_or_else(|| self.why_it_asks(call, mode).to_owned());
             match self.wait_for_approval(round, idx, call, why, cancel).await {
                 Some(true) => {
-                    self.state.set_activity(self.thread_id, &call.name, &tools::describe(call));
+                    self.state.set_activity(self.thread_id, &call.name, &tools::plain::doing(call));
                     // Time the command itself, not how long it waited for the user.
                     started = now_ms();
                     self.set_step(round, idx, |s| {
                         s.status = ToolStatus::Running;
+                        s.summary = tools::plain::doing(call);
                         s.started_at = started;
                     });
                 }
@@ -1153,7 +1164,7 @@ impl Reply<'_> {
             name: call.name.clone(),
             arguments: call.arguments.clone(),
             status: ToolStatus::Running,
-            summary: tools::describe(call),
+            summary: tools::plain::doing(call),
             output: String::new(),
             approval_id: None,
             auto_approved: None,
@@ -1373,6 +1384,7 @@ impl Reply<'_> {
         self.state.approvals.lock().unwrap().insert(approval.id.clone(), (approval.clone(), tx));
         self.set_step(round, idx, |s| {
             s.status = ToolStatus::AwaitingApproval;
+            s.summary = tools::describe(call);
             s.approval_id = Some(approval.id.clone());
         });
         self.state.emit(Event::ApprovalRequested { approval: approval.clone() });
@@ -1560,6 +1572,12 @@ fn sent_line(created_at: i64) -> String {
 
 /// One call, whatever its id.
 fn repeat_key(call: &ToolCall) -> String {
+    // The same command in other words is still the same command.
+    if let Ok(serde_json::Value::Object(mut args)) = serde_json::from_str(&call.arguments) {
+        if call.name == "run_command" && args.remove("purpose").is_some() {
+            return format!("{} {}", call.name, serde_json::Value::Object(args));
+        }
+    }
     format!("{} {}", call.name, call.arguments)
 }
 
@@ -1574,7 +1592,11 @@ fn rounds_as_history(rounds: Vec<Round>, max_output: usize, whole: bool) -> Vec<
         if steps.is_empty() && round.content.is_empty() && round.reasoning.is_empty() {
             continue;
         }
-        let calls = steps.iter().map(|s| ToolCall { id: s.id.clone(), name: s.name.clone(), arguments: s.arguments.clone() }).collect();
+        let calls = steps.iter().map(|s| ToolCall {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                arguments: tools::plain::with_purpose(&s.name, s.arguments.clone()),
+            }).collect();
         let content = if whole { round.content } else { shrink_visuals(&round.content) };
         history.push(ChatMessage::assistant(content, round.reasoning, calls));
         for s in steps {

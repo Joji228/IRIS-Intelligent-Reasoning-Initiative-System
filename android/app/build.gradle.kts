@@ -19,7 +19,7 @@ android {
         targetSdk = 36
         // versionCode only ever goes up (Android refuses to install a lower one over the
         // app already on the phone); versionName is what the user sees.
-        versionCode = 29
+        versionCode = 30
         versionName = "0.4.2"
     }
 

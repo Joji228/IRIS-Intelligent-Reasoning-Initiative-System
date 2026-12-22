@@ -26,7 +26,7 @@
   import { app } from '../app.svelte';
   import { untrack } from 'svelte';
   import DiffText from './DiffText.svelte';
-  import { commandOf, stepTitle } from '../steps';
+  import { noteOf, stepTitle } from '../steps';
   import type { ToolStep } from '../types';
 
   let {
@@ -89,10 +89,10 @@
     {:else}
       <Icon size={14} class="shrink-0 text-faint" />
     {/if}
-    <span class="truncate {commandOf(step) ? 'shrink-0' : 'min-w-0'} {step.status === 'running' ? 'text-text' : 'text-muted'}">
+    <span class="truncate {noteOf(step) ? 'shrink-0' : 'min-w-0'} {step.status === 'running' ? 'text-text' : 'text-muted'}">
       {#if step.status === 'running'}<span class="shimmer font-medium">{stepTitle(step)}</span>{:else}{stepTitle(step)}{/if}
     </span>
-    {#if commandOf(step)}<span class="min-w-0 truncate font-mono text-[12px] text-faint">{commandOf(step)}</span>{/if}
+    {#if noteOf(step)}<span class="min-w-0 truncate text-[12.5px] text-faint">{noteOf(step)}</span>{/if}
     {#if duration}<span class="shrink-0 text-[11.5px] text-faint tabular-nums">{duration}</span>{/if}
     <ChevronRight size={14} class="shrink-0 text-faint transition-transform {open ? 'rotate-90' : ''}" />
   </button>

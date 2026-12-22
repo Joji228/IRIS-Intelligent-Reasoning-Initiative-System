@@ -304,9 +304,12 @@ class IrisApp {
     return Object.values(this.running).find((r) => r.agent_id === agentId)?.detail ?? '';
   }
 
-  /** What a busy agent is doing, in plain words ("Searching the web…"). */
+  /** What a busy agent is doing, in plain words: the step it is on ("Checking the disks"),
+   *  or in general ("Searching the web…"). */
   statusLine(agentId: string): string {
     const activity = this.activityOf(agentId);
+    const detail = this.detailOf(agentId);
+    if (detail && activity !== 'waiting' && activity !== 'reviewing') return detail;
     return phrases(orbState({ activity, working: !!activity }), activity)[0] ?? 'Working…';
   }
 

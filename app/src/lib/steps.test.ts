@@ -1,16 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { askedFor, commandOf, noteOf, purposeOf, continues, fromEngine, planOf, repeatedBelow, saidEarlier, stepTitle, thought } from './steps.ts';
+import { askedFor, noteOf, purposeOf, continues, fromEngine, planOf, repeatedBelow, saidEarlier, stepTitle, thought } from './steps.ts';
 import type { Message, ToolStep } from './types.ts';
 
 const step = (o: Partial<ToolStep>) => ({ id: '1', name: 'run_command', arguments: '{"command":"Get-Item\\n  a"}', status: 'done', summary: 'Ran `Get-Item a` · exit 0', output: '', started_at: 0, finished_at: 1, ...o }) as ToolStep;
 const msg = (o: Partial<Message>) => ({ id: 'm', role: 'assistant', content: '', created_at: 0, rounds: [], ...o }) as Message;
 
-test('commands are named, with their text on one line beside it', () => {
+test('commands are named, whatever became of them', () => {
   assert.equal(stepTitle(step({})), 'Ran a command');
   assert.equal(stepTitle(step({ status: 'error' })), 'A command failed');
-  assert.equal(commandOf(step({})), 'Get-Item a');
-  assert.equal(commandOf(step({ arguments: '{broken' })), '');
   assert.equal(stepTitle(step({ name: 'write_file', summary: 'Wrote a.txt · auto-approved' })), 'Wrote a.txt');
 });
 
@@ -51,15 +49,15 @@ test('the latest saved plan is the one shown', () => {
 
 test('a command goes by what it is for', () => {
   const step = (status: 'done' | 'error', args: object) => ({ id: '1', name: 'run_command', status, summary: '', output: '', arguments: JSON.stringify(args) }) as unknown as ToolStep;
-  const named = step('done', { command: 'Get-PSDrive C', purpose: 'Check free disk space.' });
-  assert.equal(purposeOf(named.arguments), 'Check free disk space');
-  assert.equal(stepTitle(named), 'Check free disk space');
+  const named = step('done', { command: 'Get-PSDrive C', purpose: 'Checking free disk space.' });
+  assert.equal(purposeOf(named.arguments), 'Checking free disk space');
+  assert.equal(stepTitle(named), 'Checking free disk space');
   assert.equal(noteOf(named), '');
-  const failed = step('error', { command: 'Get-PSDrive C', purpose: 'Check free disk space' });
-  assert.equal(stepTitle(failed) + ' / ' + noteOf(failed), 'A command failed / Check free disk space');
-  // Without one (older chats) its text stands next to it.
+  const failed = step('error', { command: 'Get-PSDrive C', purpose: 'Checking free disk space' });
+  assert.equal(stepTitle(failed) + ' / ' + noteOf(failed), 'A command failed / Checking free disk space');
+  // Never the command itself, even without one.
   const old = step('done', { command: 'Get-PSDrive C' });
-  assert.equal(stepTitle(old) + ' / ' + noteOf(old), 'Ran a command / Get-PSDrive C');
+  assert.equal(stepTitle(old) + ' / ' + noteOf(old), 'Ran a command / ');
   assert.equal(askedFor('{"action":"restart","delay_minutes":5}'), 'action: restart\ndelay minutes: 5');
 });
 

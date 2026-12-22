@@ -6,6 +6,7 @@
 //! user's approval for every call.
 
 pub(crate) mod files;
+pub mod plain;
 pub mod plan;
 pub(crate) mod shell;
 mod time;
@@ -473,11 +474,11 @@ pub fn specs_for(enabled: &[String]) -> Vec<ToolSpec> {
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "The PowerShell command." },
-                    "purpose": { "type": "string", "description": "For the user, in their language: what it does, in 2 to 7 plain words, like \"Check free disk space\"." },
+                    "purpose": { "type": "string", "description": "The user sees this instead of the command: what you are doing, in 3 to 8 plain words, in their language, like \"Checking free disk space\". No code or paths." },
                     "timeout_seconds": { "type": "integer", "description": "5 to 600, default 120." },
                     "background": { "type": "boolean", "description": "Don't wait for it to end." }
                 },
-                "required": ["command", "purpose"]
+                "required": ["purpose", "command"]
             }),
         ));
         specs.push(spec(
