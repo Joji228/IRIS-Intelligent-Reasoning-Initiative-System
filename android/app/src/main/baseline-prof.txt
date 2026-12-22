@@ -1,0 +1,7 @@
+# What Android prepares ahead of time after an install or an update, so the app doesn't start out
+# in slow motion: all of its own code, and the parts of the libraries that every start and every
+# message goes through and that don't bring a list of their own.
+Ldev/iris/app/**;
+HSPLdev/iris/app/**->**(**)**
+HSPLkotlinx/coroutines/**->**(**)**
+HSPLkotlinx/serialization/**->**(**)**

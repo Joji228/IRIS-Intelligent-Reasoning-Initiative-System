@@ -3,13 +3,7 @@ package dev.iris.app.ui
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -47,7 +41,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -275,15 +272,14 @@ fun CallBackdropLayer(vm: IrisViewModel) {
  */
 @Composable
 internal fun CallBackdrop(tint: Color, phase: CallPhase, muted: Boolean, waiting: Boolean) {
-    val clock = rememberInfiniteTransition("backdrop")
-    val drift by clock.animateFloat(0f, (2 * PI).toFloat(), infiniteRepeatable(tween(22_000, easing = LinearEasing)), "drift")
+    val t = rememberSteady()
+    val pulse = remember { Pulse() }
     val beatMs = when (phase) {
         CallPhase.Speaking -> 820
         CallPhase.YouSpeaking -> 620
         CallPhase.Thinking -> 1500
         CallPhase.Listening -> 2800
     }
-    val beat by clock.animateFloat(0f, 1f, infiniteRepeatable(tween(beatMs, easing = FastOutSlowInEasing), RepeatMode.Reverse), "beat")
     val energy by animateFloatAsState(
         when {
             muted -> 0.35f
@@ -307,7 +303,9 @@ internal fun CallBackdrop(tint: Color, phase: CallPhase, muted: Boolean, waiting
         }
         val w = size.width
         val h = size.height
-        val d = drift
+        // (Round and round: 22 seconds is one whole turn of the slowest.)
+        val d = t.floatValue * (2 * PI).toFloat() / 22f
+        val beat = pulse.at(t.floatValue, beatMs / 1000f)
         // The agent's color, behind the orb.
         blob(w * (0.5f + 0.16f * cos(d)), h * (0.34f + 0.05f * sin(d * 1.3f)), w * (0.95f + 0.14f * beat * energy), tint, 0.34f * energy)
         // Violet, low left; blue, low right: the app's own palette.
@@ -330,10 +328,7 @@ private fun CallOrb(size: androidx.compose.ui.unit.Dp, tint: Color, phase: CallP
     // Three looks, each with its own steady pulse: calm (slow breathing), speaking (quicker) and you
     // talking (green, quickest). They all run all the time and only cross-fade, so a change of
     // phase never makes a ring jump mid-pulse.
-    val pulse = rememberInfiniteTransition("call-pulse")
-    val tCalm by pulse.animateFloat(0f, 1f, infiniteRepeatable(tween(2600, easing = FastOutSlowInEasing), RepeatMode.Reverse), "calm")
-    val tSpeak by pulse.animateFloat(0f, 1f, infiniteRepeatable(tween(850, easing = FastOutSlowInEasing), RepeatMode.Reverse), "speak")
-    val tYou by pulse.animateFloat(0f, 1f, infiniteRepeatable(tween(650, easing = FastOutSlowInEasing), RepeatMode.Reverse), "you")
+    val time = rememberSteady()
     val fade = tween<Float>(600)
     val calm by animateFloatAsState(
         when {
@@ -348,15 +343,19 @@ private fun CallOrb(size: androidx.compose.ui.unit.Dp, tint: Color, phase: CallP
 
     // Outer ring 0.80 of the space (x1.22 at its biggest = 0.98), inner ring 0.68, the orb 0.57.
     @Composable
-    fun Rings(color: Color, t: Float, amount: Float, a: Float) {
+    fun Rings(color: Color, seconds: Float, amount: Float, a: Float) {
         if (a < 0.01f) return
-        Box(Modifier.size(size * 0.80f).scale(1f + amount * 2.2f * t).alpha((0.07f + 0.10f * t) * a).background(color, CircleShape))
-        Box(Modifier.size(size * 0.68f).scale(1f + amount * t).alpha(0.16f * a).background(color, CircleShape))
+        Canvas(Modifier.fillMaxSize()) {
+            val t = swing(time.floatValue, seconds)
+            val r = this.size.minDimension / 2
+            drawCircle(color, r * 0.80f * (1f + amount * 2.2f * t), alpha = (0.07f + 0.10f * t) * a)
+            drawCircle(color, r * 0.68f * (1f + amount * t), alpha = 0.16f * a)
+        }
     }
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-        Rings(tint, tCalm, 0.04f, calm)
-        Rings(tint, tSpeak, 0.08f, speak)
-        Rings(C.success, tYou, 0.10f, you)
+        Rings(tint, 2.6f, 0.04f, calm)
+        Rings(tint, 0.85f, 0.08f, speak)
+        Rings(C.success, 0.65f, 0.10f, you)
         orb(size * 0.57f)
     }
 }
@@ -409,13 +408,18 @@ private fun StatusChip(phase: CallPhase, muted: Boolean, waiting: Boolean, troub
 /** Three little bars that dance, like a sound level. */
 @Composable
 internal fun Bars(color: Color, fast: Boolean, still: Boolean) {
-    val t = rememberInfiniteTransition("bars")
-    val a by t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(if (fast) 380 else 760, easing = FastOutSlowInEasing), RepeatMode.Reverse), "a")
-    val b by t.animateFloat(1f, 0.3f, infiniteRepeatable(tween(if (fast) 470 else 900, easing = FastOutSlowInEasing), RepeatMode.Reverse), "b")
-    val c by t.animateFloat(0.4f, 0.9f, infiniteRepeatable(tween(if (fast) 560 else 1000, easing = FastOutSlowInEasing), RepeatMode.Reverse), "c")
-    Row(Modifier.height(16.dp), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-        for (level in listOf(a, b, c)) {
-            Box(Modifier.width(3.dp).height((16f * (if (still) 0.35f else level)).dp).background(color, CircleShape))
+    val time = rememberSteady()
+    Canvas(Modifier.size(15.dp, 16.dp)) {
+        val t = time.floatValue
+        val levels = floatArrayOf(
+            0.25f + 0.75f * swing(t, if (fast) 0.38f else 0.76f),
+            1f - 0.7f * swing(t, if (fast) 0.47f else 0.9f),
+            0.4f + 0.5f * swing(t, if (fast) 0.56f else 1f),
+        )
+        val w = 3.dp.toPx()
+        for (i in 0..2) {
+            val h = size.height * (if (still) 0.35f else levels[i])
+            drawRoundRect(color, Offset(i * 2 * w, (size.height - h) / 2), Size(w, h), CornerRadius(w / 2))
         }
     }
 }
@@ -605,8 +609,8 @@ fun CallButton(vm: IrisViewModel, agent: Agent) {
         Box(Modifier.size(38.dp).background(if (onThisCall) C.success.copy(alpha = 0.16f) else C.accentSoft, CircleShape))
         Icon(Lucide.Phone, if (onThisCall) C.success else C.accentHi, 19.dp)
         if (onThisCall) {
-            val beat by rememberInfiniteTransition("call-dot").animateFloat(0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), "dot")
-            Box(Modifier.align(Alignment.TopEnd).padding(12.dp).size(8.dp).alpha(beat).background(C.success, CircleShape))
+            val t = rememberSteady()
+            Box(Modifier.align(Alignment.TopEnd).padding(12.dp).size(8.dp).graphicsLayer { alpha = 0.35f + 0.65f * swing(t.floatValue, 0.9f) }.background(C.success, CircleShape))
         }
     }
 }
@@ -626,7 +630,7 @@ fun OnCallBar(vm: IrisViewModel) {
             delay(1000)
         }
     }
-    val beat by rememberInfiniteTransition("bar-dot").animateFloat(0.3f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), "dot")
+    val t = rememberSteady()
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
             .background(C.success.copy(alpha = 0.14f), RoundedCornerShape(50))
@@ -636,7 +640,7 @@ fun OnCallBar(vm: IrisViewModel) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(Modifier.size(9.dp).alpha(beat).background(C.success, CircleShape))
+        Box(Modifier.size(9.dp).graphicsLayer { alpha = 0.3f + 0.7f * swing(t.floatValue, 0.9f) }.background(C.success, CircleShape))
         Txt("On a call with ${call.agent.name}", 14.sp, C.text, FontWeight.Medium, Modifier.weight(1f), maxLines = 1)
         Txt(timer((now - call.startedAt) / 1000), 13.sp, C.success, mono = true)
         Box(

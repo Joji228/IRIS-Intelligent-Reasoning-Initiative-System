@@ -37,6 +37,7 @@ class LinkConnectionTest {
     private val sockets = CopyOnWriteArrayList<FakeSocket>()
     /** What reached the engine after the sign-in. */
     private val asked = CopyOnWriteArrayList<JsonObject>()
+    private val signIns = CopyOnWriteArrayList<JsonObject>()
     /** What the engine does with a sign-in: answer it, drop the line, or say nothing. */
     @Volatile private var engine = "answer"
     @Volatile private var serverOnline = true
@@ -102,9 +103,12 @@ class LinkConnectionTest {
             }
             if (engine == "drop") return drop()
             if (engine == "silent") return
-            if (sent == 0L) return seal(buildJsonObject { put("t", "signed_in"); put("device", "d") })
             val plain = LinkCrypto.open(recvKey, m["s"]!!.jsonPrimitive.long, "c2s", LinkCrypto.unb64(m["b"]!!.jsonPrimitive.content))
             val msg = Json.parseToJsonElement(plain.decodeToString()).jsonObject
+            if (sent == 0L) {
+                signIns += msg
+                return seal(buildJsonObject { put("t", "signed_in"); put("device", "d") })
+            }
             asked += msg
             when (msg["t"]?.jsonPrimitive?.content) {
                 "ping" -> if (pongs) seal(buildJsonObject { put("t", "pong") })
@@ -124,7 +128,7 @@ class LinkConnectionTest {
         override fun send(bytes: ByteString) = false
     }
 
-    private fun connection(run: suspend (LinkConnection, opens: () -> Int) -> Unit) = runBlocking {
+    private fun connection(only: List<String>? = null, run: suspend (LinkConnection, opens: () -> Int) -> Unit) = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val opens = AtomicInteger()
         val c = LinkConnection(
@@ -135,6 +139,7 @@ class LinkConnectionTest {
             times = times,
             now = { System.nanoTime() / 1_000_000 + slept },
             bytes = { bytes() },
+            only = only,
         )
         try {
             run(c, opens::get)
@@ -163,6 +168,18 @@ class LinkConnectionTest {
         sockets[0].drop()
         until("online again") { opens() == 2 && c.state.value == LinkState.Online }
         assertEquals(1, sockets.count { it.open })
+    }
+
+    @Test fun saysWhichEventsItWantsEveryTimeItSignsIn() = connection(only = listOf("problems_changed")) { c, opens ->
+        online(c)
+        sockets[0].drop()
+        until("online again") { opens() == 2 && c.state.value == LinkState.Online }
+        assertEquals(listOf("[\"problems_changed\"]", "[\"problems_changed\"]"), signIns.map { it["only"].toString() })
+    }
+
+    @Test fun getsEveryEventUnlessItSaysOtherwise() = connection { c, _ ->
+        online(c)
+        assertEquals(false, "only" in signIns.single())
     }
 
     @Test fun aSignInThatDropsOrIsNotAnsweredIsTriedAgain() = connection { c, _ ->

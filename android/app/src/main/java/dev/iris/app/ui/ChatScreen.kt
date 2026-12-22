@@ -262,10 +262,14 @@ private fun Modifier.growSmoothly(growth: Growth, on: Boolean, fresh: Boolean): 
                 scope.launch {
                     try {
                         var last = withFrameNanos { it }
-                        while (state[1] > 0.5f) withFrameNanos { now ->
-                            state[1] *= exp(-(now - last) / 70e6f)
-                            last = now
-                            frame.intValue++
+                        while (state[1] > 0.5f) {
+                            // (60 times a second is smooth; at 120 Hz every other frame rests.)
+                            delay(9)
+                            withFrameNanos { now ->
+                                state[1] *= exp(-(now - last) / 70e6f)
+                                last = now
+                                frame.intValue++
+                            }
                         }
                     } finally {
                         state[1] = 0f

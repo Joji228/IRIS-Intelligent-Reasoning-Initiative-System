@@ -562,7 +562,7 @@ async fn connect_once(st: &AppState, url: &str, key: &str, connected_at: &mut Op
                     if let Some(h) = session.events.take() {
                         h.abort();
                     }
-                    session.events = Some(forward_events(st, reply.clone(), token.clone(), device_id));
+                    session.events = Some(forward_events(st, reply.clone(), token.clone(), device_id, wanted(&msg)));
                     let mut answer = json!({ "t": "signed_in", "device": device });
                     if fresh {
                         // A new device: this token is how it signs in next time.
@@ -633,9 +633,21 @@ fn new_device(st: &AppState, name: &str) -> Result<(String, String, bool, String
     Ok((token, device.name, true, device.id))
 }
 
-/// Pushes the engine's live events to a signed-in session, until the session
-/// ends or its device is removed.
-fn forward_events(st: &AppState, reply: impl Fn(Value) + Send + 'static, token: String, device_id: String) -> tokio::task::JoinHandle<()> {
+/// The only events a client asked for when it signed in (`only`: their types), or `None` for all.
+/// A phone that just waits for notifications doesn't need every word of every reply.
+fn wanted(sign_in: &Value) -> Option<Vec<String>> {
+    Some(sign_in["only"].as_array()?.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect())
+}
+
+/// Pushes the engine's live events to a signed-in session (those in `only`, if given), until
+/// the session ends or its device is removed.
+fn forward_events(
+    st: &AppState,
+    reply: impl Fn(Value) + Send + 'static,
+    token: String,
+    device_id: String,
+    only: Option<Vec<String>>,
+) -> tokio::task::JoinHandle<()> {
     let mut rx = st.events.subscribe();
     let revoked = st.link.watch_revoked();
     let state = st.clone();
@@ -650,7 +662,13 @@ fn forward_events(st: &AppState, reply: impl Fn(Value) + Send + 'static, token: 
                     break;
                 }
                 event = rx.recv() => match event {
-                    Ok(event) => reply(json!({ "t": "ev", "e": event })),
+                    Ok(event) => {
+                        let event = json!(event);
+                        let asked = |only: &Vec<String>| only.iter().any(|t| event["type"] == t.as_str());
+                        if only.as_ref().is_none_or(asked) {
+                            reply(json!({ "t": "ev", "e": event }));
+                        }
+                    }
                     // The connection was too slow and missed events: tell the client, so it
                     // fetches what it is showing again (the direct stream does the same).
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
@@ -825,7 +843,7 @@ mod tests {
         let token = crate::auth::new_token();
         let device = st.store.create_device("phone", &crate::auth::hash_token(&token)).unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
-        let task = forward_events(&st, move |v| drop(tx.send(v)), token, device.id);
+        let task = forward_events(&st, move |v| drop(tx.send(v)), token, device.id, None);
         // Nothing yields here, so they all pile up before the stream gets to read one.
         for _ in 0..100 {
             st.emit(crate::events::Event::ProblemsChanged);
@@ -836,6 +854,24 @@ mod tests {
         assert_eq!(first["e"]["missed"], 36);
         let next = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
         assert_ne!(next["e"]["type"], "lagged", "and the stream goes on");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_client_gets_only_the_events_it_asked_for() {
+        assert_eq!(wanted(&json!({ "t": "auth", "token": "x" })), None, "all of them, unless it says so");
+        let only = wanted(&json!({ "t": "auth", "token": "x", "only": ["problems_changed"] }));
+        let st = crate::compact::tests::state();
+        let token = crate::auth::new_token();
+        let device = st.store.create_device("phone", &crate::auth::hash_token(&token)).unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+        let task = forward_events(&st, move |v| drop(tx.send(v)), token, device.id, only);
+        st.emit(crate::events::Event::ProvidersChanged);
+        st.emit(crate::events::Event::RoutinesChanged);
+        st.emit(crate::events::Event::ProblemsChanged);
+        let first = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+        assert_eq!(first["e"]["type"], "problems_changed");
+        assert!(rx.try_recv().is_err(), "and nothing else");
         task.abort();
     }
 

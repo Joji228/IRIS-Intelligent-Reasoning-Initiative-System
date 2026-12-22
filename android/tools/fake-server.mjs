@@ -165,7 +165,8 @@ const preview = ({ thread, messages }) => {
 // ---- replies ----------------------------------------------------------------------------
 
 const links = new Set();
-const emit = (e) => links.forEach((l) => l.seal({ t: 'ev', e }));
+// (A phone that only waits for notifications says which events it wants.)
+const emit = (e) => links.forEach((l) => (!l.only || l.only.includes(e.type)) && l.seal({ t: 'ev', e }));
 
 async function reply(thread, words) {
   const c = of(thread);
@@ -435,7 +436,7 @@ class Link {
   in = Promise.resolve();
   constructor(ws) {
     this.ws = ws;
-    ws.on('message', (d) => (this.in = this.in.then(() => this.receive(String(d)))));
+    ws.on('message', (d) => (this.in = this.in.then(() => this.receive(String(d))).catch(() => ws.terminate())));
     ws.on('close', () => links.delete(this));
   }
   /** Frozen: open, but nothing comes or goes, like after a sleep. */
@@ -458,8 +459,9 @@ class Link {
     const msg = JSON.parse(Buffer.from(await s.decrypt({ name: 'AES-GCM', iv: iv(m.s), additionalData: Buffer.from('c2s') }, this.recvKey, Buffer.from(m.b, 'base64'))));
     if (!this.signed) {
       this.signed = true;
+      this.only = msg.only;
       links.add(this);
-      console.log(new Date().toISOString().slice(11, 23), 'signed in');
+      console.log(new Date().toISOString().slice(11, 23), 'signed in', msg.only ? `(only ${msg.only})` : '');
       return this.seal({ t: 'signed_in', device: 'Emulator', token: 'made-up' });
     }
     if (msg.t === 'ping') return this.seal({ t: 'pong' });
@@ -480,12 +482,20 @@ class Link {
     return (this.out = this.out.then(async () => {
       const k = ++this.sent;
       const ct = await s.encrypt({ name: 'AES-GCM', iv: iv(k), additionalData: Buffer.from('s2c') }, this.sendKey, Buffer.from(text));
-      if (!this.dead && this.ws.readyState === 1) this.ws.send(JSON.stringify({ s: k, b: Buffer.from(ct).toString('base64') }));
+      const frame = JSON.stringify({ s: k, b: Buffer.from(ct).toString('base64') });
+      if (this.dead || this.ws.readyState !== 1) return;
+      this.ws.send(frame);
+      tally.messages++;
+      tally.bytes += frame.length;
     }));
   }
 }
 
+/** What went out to the phone since the last look (any /do/... answer says it). */
+let tally = { messages: 0, bytes: 0 };
+
 const doing = {
+  tally: () => {},
   freeze: () => links.forEach((l) => (l.dead = true)), // new connections work again
   drop: () => links.forEach((l) => l.ws.terminate()),
   offline: () => ((serverOnline = false), links.forEach((l) => l.ws.send('{"relay":"offline"}'))),
@@ -504,7 +514,8 @@ const server = http.createServer((q, r) => {
   const [, dir, what] = q.url.split('/');
   if (dir === 'do' && doing[what]) doing[what]();
   r.setHeader('content-type', 'application/json');
-  r.end(JSON.stringify({ key: publicKey, online: serverOnline, links: links.size }));
+  r.end(JSON.stringify({ key: publicKey, online: serverOnline, links: links.size, sent: tally }));
+  if (dir === 'do') tally = { messages: 0, bytes: 0 };
 });
 const wss = new WebSocketServer({ server });
 wss.on('connection', (ws) => new Link(ws));

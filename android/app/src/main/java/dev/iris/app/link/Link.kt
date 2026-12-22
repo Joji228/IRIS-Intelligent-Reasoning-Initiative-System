@@ -17,6 +17,8 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -52,7 +54,8 @@ data class LinkResponse(val status: Int, val body: String? = null, val b64: Stri
 enum class LinkState { Connecting, Online, ServerOffline, Offline }
 
 sealed interface SignIn {
-    data class Auth(val token: String) : SignIn
+    /** [only]: the types of the live events this session wants; null for all of them. */
+    data class Auth(val token: String, val only: List<String>? = null) : SignIn
     data class Pair(val code: String, val name: String) : SignIn
     data class Login(val user: String, val password: String, val name: String) : SignIn
 }
@@ -200,7 +203,11 @@ class LinkSession private constructor(
         send(
             buildJsonObject {
                 when (msg) {
-                    is SignIn.Auth -> { put("t", "auth"); put("token", msg.token) }
+                    is SignIn.Auth -> {
+                        put("t", "auth"); put("token", msg.token)
+                        // (An older server sends everything anyway.)
+                        msg.only?.let { put("only", JsonArray(it.map(::JsonPrimitive))) }
+                    }
                     is SignIn.Pair -> { put("t", "pair"); put("code", msg.code); put("name", msg.name) }
                     is SignIn.Login -> {
                         put("t", "login"); put("user", msg.user); put("password", msg.password); put("name", msg.name)
@@ -366,7 +373,7 @@ suspend fun signInOnce(relay: String, key: String, msg: SignIn): LinkCredentials
 suspend fun requestOnce(creds: LinkCredentials, method: String, path: String, body: JsonElement? = null): LinkResponse {
     val session = LinkSession.open(linkHttp, creds.relay, creds.key) {}
     try {
-        val res = session.signIn(SignIn.Auth(creds.token))
+        val res = session.signIn(SignIn.Auth(creds.token, only = emptyList()))
         if (res["t"]?.jsonPrimitive?.content == "error") {
             throw LinkException(LinkException.Kind.Refused, res["error"]?.jsonPrimitive?.content ?: "refused")
         }
@@ -397,6 +404,8 @@ class LinkConnection(
     private val times: LinkTimes = LinkTimes(),
     private val now: () -> Long = ::awake,
     private val bytes: () -> Long = ::received,
+    /** The types of the live events to be sent; null for all of them. */
+    private val only: List<String>? = null,
 ) {
     private val _state = MutableStateFlow(LinkState.Connecting)
     val state: StateFlow<LinkState> = _state
@@ -445,7 +454,7 @@ class LinkConnection(
                         session?.close()
                     }
                 }
-                val res = s.signIn(SignIn.Auth(creds.token), times.signIn)
+                val res = s.signIn(SignIn.Auth(creds.token, only), times.signIn)
                 if (res["t"]?.jsonPrimitive?.content == "error") {
                     val error = res["error"]?.jsonPrimitive?.content ?: "signed out"
                     if (error != LOST) {

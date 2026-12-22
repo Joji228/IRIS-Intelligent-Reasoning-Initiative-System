@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -24,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -338,7 +340,7 @@ private val RESTS_AFTER = mapOf(
     OrbState.Unread to 4800L, OrbState.Spawn to 1500L,
 )
 
-private val QUICK = setOf(OrbState.Celebrate, OrbState.Spawn, OrbState.Spin, OrbState.Failed, OrbState.Compacting, OrbState.Team)
+private val QUICK = setOf(OrbState.Celebrate, OrbState.Spawn, OrbState.Spin, OrbState.Failed)
 
 /** Glides from one face to the next: the eyes lead, the head follows a little later. */
 private class FaceMorph(start: FloatArray) {
@@ -806,8 +808,13 @@ private val BURST = listOf(Offset(-1f, -1f), Offset(1f, -1.2f), Offset(1.3f, 0.4
 private val START = SystemClock.uptimeMillis()
 private fun clockNow() = (SystemClock.uptimeMillis() - START) / 1000f
 
-/** The orbs' shared clocks in seconds: [fast] ticks every frame, [slow] at about 30 a second. */
+/**
+ * The shared clocks in seconds: for orbs, [fast] ticks every frame and [slow] about 30 times a
+ * second; [steady] is as calm as [slow], for the small things around them (see [rememberSteady]).
+ */
 class OrbClock(val fast: MutableFloatState, val slow: MutableFloatState, val still: Boolean = false) {
+    val steady = mutableFloatStateOf(0f)
+    val steadyUsers = mutableIntStateOf(0)
     /** Orbs moving right now; with none, nothing ticks. */
     val fastUsers = mutableIntStateOf(0)
     val slowUsers = mutableIntStateOf(0)
@@ -825,6 +832,37 @@ class OrbClock(val fast: MutableFloatState, val slow: MutableFloatState, val sti
 val LocalOrbClock = staticCompositionLocalOf { OrbClock(mutableFloatStateOf(0f), mutableFloatStateOf(0f)) }
 
 private const val STILL_AFTER = 2 * 60_000L
+private const val CALM_MS = 26L
+
+/**
+ * Seconds that go on about 30 times a second, for things that move for as long as they're there
+ * (a spinner, the light over "Working…", the call screen). An animation of its own would have the
+ * whole screen drawn anew at every refresh, up to 120 times a second, for minutes on end. Read it
+ * while drawing, not while composing. With "Remove animations" on it stands still.
+ */
+@Composable
+fun rememberSteady(): FloatState {
+    val clock = LocalOrbClock.current
+    if (!clock.still) DisposableEffect(clock) { clock.steadyUsers.intValue++; onDispose { clock.steadyUsers.intValue-- } }
+    return clock.steady
+}
+
+/** Back and forth between 0 and 1, softly, taking [seconds] each way. */
+fun swing(t: Float, seconds: Float): Float {
+    val x = (t / seconds) % 2f
+    return FastOutSlowInEasing.transform(if (x > 1f) 2f - x else x)
+}
+
+/** A [swing] whose pace may change: it goes on from where it is. */
+class Pulse {
+    private var at = 0f
+    private var last = 0f
+    fun at(t: Float, seconds: Float): Float {
+        at = (at + (t - last) / seconds) % 2f
+        last = t
+        return swing(at, 1f)
+    }
+}
 
 /**
  * One frame loop for every orb on screen (instead of an animation each), running only while
@@ -847,14 +885,19 @@ fun ProvideOrbClock(content: @Composable () -> Unit) {
             }
         }
         LaunchedEffect(Unit) {
-            snapshotFlow { if (!clock.awake) 0 else if (clock.fastUsers.intValue > 0) 2 else if (clock.slowUsers.intValue > 0) 1 else 0 }.collectLatest { speed ->
-                while (speed > 0) {
-                    // (Sleeping in between: a frame that is asked for is a frame that is drawn.)
-                    if (speed == 1) delay(18)
+            snapshotFlow {
+                val orbs = if (!clock.awake) 0 else if (clock.fastUsers.intValue > 0) 2 else if (clock.slowUsers.intValue > 0) 1 else 0
+                orbs to (clock.steadyUsers.intValue > 0)
+            }.collectLatest { (orbs, steady) ->
+                while (orbs > 0 || steady) {
+                    // (Sleeping in between: a frame that is asked for is a frame that is drawn. Every
+                    // second one on a 60 Hz screen, every fourth at 120 Hz.)
+                    if (orbs < 2) delay(CALM_MS)
                     withFrameNanos {
                         val t = clock.now()
-                        if (speed == 2) clock.fast.floatValue = t
-                        clock.slow.floatValue = t
+                        if (orbs == 2) clock.fast.floatValue = t
+                        if (orbs > 0) clock.slow.floatValue = t
+                        if (steady && t - clock.steady.floatValue > CALM_MS / 1000f) clock.steady.floatValue = t
                     }
                 }
             }

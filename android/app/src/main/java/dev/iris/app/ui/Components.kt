@@ -4,10 +4,6 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -110,15 +106,13 @@ fun Txt(
 /** The "Working…" text: a highlight sweeping across, like the web app's .shimmer. */
 @Composable
 fun Shimmer(text: String, size: TextUnit = 13.sp, weight: FontWeight = FontWeight.Medium, modifier: Modifier = Modifier) {
-    val x = rememberInfiniteTransition("shimmer").animateFloat(
-        0f, 1f, infiniteRepeatable(tween(2200, easing = LinearEasing)), "x",
-    )
+    val t = rememberSteady()
     // The light only passes over the drawn text: nothing is composed or measured again for it.
     BasicText(
         text,
         modifier = modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
             drawContent()
-            val at = 1200.dp.toPx() / 3 * x.value - 200.dp.toPx()
+            val at = 1200.dp.toPx() / 3 * (t.floatValue / 2.2f % 1f) - 200.dp.toPx()
             drawRect(
                 Brush.linearGradient(0f to Color.Transparent, 0.5f to C.text, 1f to Color.Transparent, start = Offset(at, 0f), end = Offset(at + 80.dp.toPx(), 0f)),
                 blendMode = BlendMode.SrcAtop,
@@ -136,10 +130,8 @@ fun Shimmer(text: String, size: TextUnit = 13.sp, weight: FontWeight = FontWeigh
 
 @Composable
 fun Spinner(size: Dp = 16.dp, color: Color = C.accentHi) {
-    val angle = rememberInfiniteTransition("spin").animateFloat(
-        0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), "a",
-    )
-    Icon(Lucide.Loader, color, size, Modifier.graphicsLayer { rotationZ = angle.value })
+    val t = rememberSteady()
+    Icon(Lucide.Loader, color, size, Modifier.graphicsLayer { rotationZ = 360f * (t.floatValue / 0.9f % 1f) })
 }
 
 @Composable

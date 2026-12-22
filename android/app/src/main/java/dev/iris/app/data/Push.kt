@@ -244,8 +244,10 @@ class LinkService : Service() {
             },
             // Less often than on screen, and with longer waits while the server is away: easier on
             // the battery. (A new network is tried at once, see below.)
-            pingEvery = 30_000,
+            pingEvery = 55_000,
             times = LinkTimes(longestRetry = 60_000),
+            // Not every word of every reply: each one would wake the phone for nothing.
+            only = listOf("approval_requested", "message_completed", "problems_changed", "agent_updated"),
         )
         stopWatching = watchNetwork(this) { l.nudge(moved = true) }
         link = l
