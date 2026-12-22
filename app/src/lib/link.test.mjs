@@ -11,6 +11,8 @@ import ts from 'typescript';
 // All of link.ts's waits run 50 times faster (20 s becomes 0.4 s).
 const realTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (fn, ms = 0, ...a) => realTimeout(fn, ms / 50, ...a);
+const realInterval = globalThis.setInterval;
+globalThis.setInterval = (fn, ms = 0, ...a) => realInterval(fn, ms / 50, ...a);
 const wait = (ms) => new Promise((r) => realTimeout(r, ms));
 const until = async (what, ok, ms = 3000) => {
   for (const end = Date.now() + ms; Date.now() < end; await wait(5)) if (ok()) return;
@@ -34,6 +36,9 @@ let engine = 'answer';
 /** Whether the engine is connected to the relay. */
 let serverOnline = true;
 let sockets = [];
+/** What reached the engine after the sign-in, and whether it takes its time with requests. */
+let asked = [];
+let slow = false;
 
 class FakeSocket {
   static OPEN = 1;
@@ -55,7 +60,14 @@ class FakeSocket {
     this.readyState = 3;
     realTimeout(() => this.onclose?.(), 1);
   }
+  /** The line died without a word (the PC slept): the browser still calls it open, and
+   *  closing it takes long, because the far end never agrees. */
+  die() {
+    this.gone = true;
+    this.close = () => (this.readyState = 2);
+  }
   async send(data) {
+    if (this.gone) return;
     const m = JSON.parse(data);
     if (!serverOnline) return this.say('{"relay":"offline"}');
     if (m.t === 'hello') {
@@ -67,11 +79,16 @@ class FakeSocket {
       const hkdf = await s.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
       const info = Buffer.concat([theirs, mine]);
       const okm = await s.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: Buffer.from('iris-link-v1'), info }, hkdf, 512);
+      this.in = await s.importKey('raw', okm.slice(0, 32), 'AES-GCM', false, ['decrypt']);
       this.out = await s.importKey('raw', okm.slice(32), 'AES-GCM', false, ['encrypt']);
       return this.say(JSON.stringify({ t: 'welcome', v: 1, epk: url(mine) }));
     }
     if (engine === 'drop') return this.close();
-    if (engine === 'answer' && this.sent === 0) await this.seal({ t: 'signed_in', device: 'd' });
+    if (engine === 'answer' && this.sent === 0) return this.seal({ t: 'signed_in', device: 'd' });
+    const msg = JSON.parse(Buffer.from(await s.decrypt({ name: 'AES-GCM', iv: iv(m.s), additionalData: Buffer.from('c2s') }, this.in, Buffer.from(m.b, 'base64'))));
+    asked.push(msg);
+    if (msg.t === 'ping' && engine !== 'silent') await this.seal({ t: 'pong' });
+    if (msg.t === 'req' && !slow) await this.seal({ t: 'res', id: msg.id, status: 200, body: '"ok"' });
   }
   async seal(msg) {
     const n = ++this.sent;
@@ -89,6 +106,8 @@ const { LinkConnection, signInOnce } = await import(`data:text/javascript;base64
 const open = () => sockets.filter((w) => w.readyState < 2).length;
 async function connection(run) {
   sockets = [];
+  asked = [];
+  slow = false;
   engine = 'answer';
   serverOnline = true;
   const c = new LinkConnection({ relay: 'https://relay.example', key, token: 't', device: 'd' });
@@ -100,7 +119,7 @@ async function connection(run) {
     c.stop();
   }
   await wait(20);
-  assert.equal(open(), 0, 'stopping closes every socket');
+  assert.equal(sockets.filter((w) => !w.gone && w.readyState < 2).length, 0, 'stopping closes every socket');
 }
 
 test('signs in, and comes back after the connection drops', () =>
@@ -158,9 +177,79 @@ test('waking the app in the middle of a connection leaves one connection, not tw
     assert.equal(open(), 1);
   }));
 
+/** Makes the clock jump, as a sleep does. */
+async function asleep(ms, run) {
+  const real = Date.now;
+  Date.now = () => real() + ms;
+  try {
+    await run();
+  } finally {
+    Date.now = real;
+  }
+}
+
+test('back from a sleep with a dead line, it reconnects at once', () =>
+  connection(async (c, opens) => {
+    await c.start();
+    sockets[0].die();
+    await asleep(3600e3, async () => {
+      c.nudge();
+      await until('online again', () => opens() === 2 && c.state === 'online', 400);
+    });
+  }));
+
+test('back after a minute with a dead line, it asks first and then reconnects', () =>
+  connection(async (c, opens) => {
+    await c.start();
+    sockets[0].die();
+    await asleep(60e3, async () => {
+      c.nudge();
+      await until('online again', () => opens() === 2 && c.state === 'online', 400); // 3 s, 50 times faster, and the handshake
+    });
+  }));
+
+test('back from a sleep with a line that still works, it stays', () =>
+  connection(async (c, opens) => {
+    await c.start();
+    await asleep(60e3, async () => {
+      c.nudge();
+      await wait(200);
+    });
+    assert.equal(opens(), 1);
+    assert.equal(sockets.length, 1);
+  }));
+
+test('a message sent into a dead line after a sleep still arrives, once', () =>
+  connection(async (c) => {
+    await c.start();
+    sockets[0].die();
+    await asleep(3600e3, async () => assert.equal((await c.request('POST', '/v1/x', {})).status, 200));
+    assert.equal(asked.filter((m) => m.t === 'req').length, 1);
+  }));
+
+test('a line that dies while the user is there is noticed', () =>
+  connection(async (c, opens) => {
+    await c.start();
+    sockets[0].die();
+    assert.equal((await c.request('GET', '/v1/x')).status, 200);
+    assert.equal(opens(), 2);
+  }));
+
+test('a slow answer is waited for', () =>
+  connection(async (c, opens) => {
+    await c.start();
+    slow = true;
+    const answer = c.request('POST', '/v1/x', {});
+    await wait(1500); // 75 s
+    assert.equal(opens(), 1);
+    await sockets[0].seal({ t: 'res', id: asked.find((m) => m.t === 'req').id, status: 200 });
+    assert.equal((await answer).status, 200);
+  }));
+
 test('a request on a dropped connection does not wait forever', () =>
   connection(async (c) => {
     await c.start();
+    slow = true;
     const answer = c.request('POST', '/v1/x', {});
     sockets[0].close();
     assert.equal((await answer).status, 0);

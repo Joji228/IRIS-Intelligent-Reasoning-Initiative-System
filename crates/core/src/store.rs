@@ -203,6 +203,26 @@ pub struct Store {
     conn: Mutex<Connection>,
 }
 
+/// A reply without its code blocks and visual cards (or just the card's name, if that is all).
+fn without_blocks(text: &str) -> String {
+    let (mut out, mut card, mut inside) = (Vec::new(), "", false);
+    for line in text.lines() {
+        if let Some(info) = line.trim_start().strip_prefix("```") {
+            if let (false, "", Some(title)) = (inside, card, info.trim().strip_prefix("visual ")) {
+                card = title.trim();
+            }
+            inside = !inside;
+        } else if !inside {
+            out.push(line);
+        }
+    }
+    let rest = out.join("\n").trim().to_string();
+    if rest.is_empty() {
+        return if card.is_empty() { text } else { card }.to_string();
+    }
+    rest
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         Self::init(Connection::open(path)?)
@@ -550,7 +570,7 @@ impl Store {
             .filter(|p| seen.insert(p.agent_id.clone()))
             .map(|mut p| {
                 // (The line that starts a report's folded part isn't text.)
-                p.text = p.text.replace("\n[details]\n", "\n").chars().take(160).collect();
+                p.text = without_blocks(&p.text).replace("\n[details]\n", "\n").chars().take(160).collect();
                 p
             })
             .collect())
@@ -1324,6 +1344,12 @@ mod tests {
         assert_eq!((p[0].agent_id.as_str(), p[0].text.as_str()), (a.id.as_str(), "hello there"));
         s.insert_message(&t.id, MessageRole::Assistant, "All fine.\n[details]\nCPU 2%", MessageStatus::Complete, None).unwrap();
         assert_eq!(s.chat_previews().unwrap()[0].text, "All fine.\nCPU 2%");
+
+        // A card's HTML isn't text: what is written around it shows, or else its name.
+        s.insert_message(&t.id, MessageRole::Assistant, "```visual Weather now\n<div>15</div>\n```\n\nTake a coat.", MessageStatus::Complete, None).unwrap();
+        assert_eq!(s.chat_previews().unwrap()[0].text, "Take a coat.");
+        s.insert_message(&t.id, MessageRole::Assistant, "```visual Weather now\n<div>15</div>\n```", MessageStatus::Complete, None).unwrap();
+        assert_eq!(s.chat_previews().unwrap()[0].text, "Weather now");
 
         // What it said before a step isn't the answer.
         let m = s.insert_message(&t.id, MessageRole::Assistant, "Let me look.\n\nHalf full.", MessageStatus::Complete, None).unwrap();

@@ -30,9 +30,10 @@ interface Env {
 const MAX_CLIENTS = 20;
 /** A household (PC, phones, tablets, emulators) shares one address. */
 const MAX_CLIENTS_PER_IP = 10;
-/** Clients ping every 20 s; one quiet this long is gone (a killed app, a
- *  phone that slept) and makes room for a new connection. */
-const STALE_MS = 45_000;
+/** Clients ping every 20 s, or once a minute from a browser tab in the background;
+ *  one quiet this long is gone (a killed app, a phone that slept) and makes room
+ *  for a new connection. */
+const STALE_MS = 130_000;
 const MAX_FRAME = 32 * 1024 * 1024;
 const MAX_MSGS_PER_MINUTE = 600;
 

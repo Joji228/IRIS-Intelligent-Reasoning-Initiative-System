@@ -68,6 +68,12 @@ const CONNECTION_LOST = 'connection lost';
 const OPEN_TIMEOUT = 15_000;
 /** The engine checks a password slowly on purpose, but never this slowly. */
 const SIGN_IN_TIMEOUT = 20_000;
+/** Nothing heard for this long: worth a look when the user comes back. */
+const QUIET = 3000;
+/** Longer than two pings: the page or the computer was asleep. */
+const LONG_QUIET = 45_000;
+/** So long that the line is surely gone. */
+const DEAD_QUIET = 100_000;
 
 /** One sealed session (a fresh one after every reconnect). */
 class Session {
@@ -77,8 +83,12 @@ class Session {
   private nextId = 0;
   private pendingSignIn: ((m: any) => void) | null = null;
   private dead = false;
+  /** Waiting for a sign of life. */
+  private listeners: ((alive: boolean) => void)[] = [];
+  /** When anything last came in, and whether something did since the last ping. */
+  heard = Date.now();
+  answered = true;
   onEvent: (e: IrisEvent) => void = () => {};
-  onPong: () => void = () => {};
 
   private constructor(
     readonly ws: WebSocket,
@@ -146,8 +156,9 @@ class Session {
     const session = new Session(ws, await aes(okm.slice(0, 32)), await aes(okm.slice(32)));
     ws.onmessage = (m) => {
       const text = String(m.data);
-      if (text.startsWith('{"relay"')) onRelay(JSON.parse(text));
-      else void session.receive(text);
+      if (text.startsWith('{"relay"')) return onRelay(JSON.parse(text));
+      session.sawLife(true);
+      void session.receive(text);
     };
     // From here on a dropped connection fails whatever is waiting, the sign-in included.
     ws.onerror = null;
@@ -195,8 +206,6 @@ class Session {
         this.waiters.delete(msg.id);
       } else if (msg.t === 'ev') {
         this.onEvent(msg.e);
-      } else if (msg.t === 'pong') {
-        this.onPong();
       } else if (msg.t === 'revoked') {
         // This device was removed on the server: hang up. The reconnect signs in again,
         // is refused, and sends the app back to its sign-in screen with the reason.
@@ -224,6 +233,38 @@ class Session {
     });
   }
 
+  private sawLife(alive: boolean) {
+    if (alive) {
+      this.heard = Date.now();
+      this.answered = true;
+    }
+    for (const l of this.listeners.splice(0)) l(alive);
+  }
+
+  /** Asks the engine for a sign of life. */
+  ping() {
+    this.answered = false;
+    void this.send({ t: 'ping' });
+  }
+
+  /** Whether anything comes back within `ms`: a browser can call a line open long after it died. */
+  alive(ms: number): Promise<boolean> {
+    if (this.dead || this.ws.readyState !== WebSocket.OPEN) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), ms);
+      this.listeners.push((alive) => {
+        clearTimeout(timer);
+        resolve(alive);
+      });
+      this.ping();
+    });
+  }
+
+  /** Requests are waiting for their answers. */
+  get busy() {
+    return this.waiters.size > 0;
+  }
+
   request(method: string, path: string, body?: unknown): Promise<LinkResponse> {
     const id = ++this.nextId;
     return new Promise((resolve) => {
@@ -238,6 +279,7 @@ class Session {
     this.dead = true;
     for (const w of this.waiters.values()) w({ status: 0, body: CONNECTION_LOST });
     this.waiters.clear();
+    this.sawLife(false);
     this.pendingSignIn?.({ t: 'error', error: CONNECTION_LOST });
     this.pendingSignIn = null;
   }
@@ -285,7 +327,8 @@ export class LinkConnection {
   private delay = 1000;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private pingTimer: ReturnType<typeof setInterval> | undefined;
-  private lastPong = Date.now();
+  /** When the connection attempt in progress began. */
+  private tried = 0;
   state: LinkState = 'connecting';
 
   onEvent: (e: IrisEvent) => void = () => {};
@@ -325,6 +368,7 @@ export class LinkConnection {
   private async connect(): Promise<Session> {
     this.setState('connecting');
     this.dropSocket();
+    this.tried = Date.now();
     let ws: WebSocket | null = null;
     const current = () => !this.closed && this.socket === ws;
     let session: Session;
@@ -365,19 +409,22 @@ export class LinkConnection {
       throw new Error(res.error);
     }
     session.onEvent = (e) => this.onEvent(e);
-    session.onPong = () => (this.lastPong = Date.now());
     session.ws.onclose = () => {
       session.abort();
-      if (this.session === session) this.restart();
+      // One that lasted (a browser cuts them when it puts a tab to sleep) comes back right
+      // away; one that keeps dropping waits a little longer each time.
+      if (this.session === session) this.restart(Date.now() - this.tried > 30_000 ? 100 : this.delay);
     };
     this.session = session;
     this.delay = 1000;
-    this.lastPong = Date.now();
     clearInterval(this.pingTimer);
-    // Keep-alive, and a way to notice a session the engine has forgotten.
+    // Keep-alive, and a way to notice a line that died. It counts pings, not seconds: in a
+    // tab in the background this runs once a minute, which is no reason to hang up.
+    let missed = 0;
     this.pingTimer = setInterval(() => {
-      if (Date.now() - this.lastPong > 50_000) session.ws.close();
-      else void session.send({ t: 'ping' });
+      missed = session.answered ? 0 : missed + 1;
+      if (missed >= 2) this.hangUp(session);
+      else session.ping();
     }, 20_000);
     this.setState('online');
     this.onOpen();
@@ -403,10 +450,33 @@ export class LinkConnection {
     this.delay = Math.min(this.delay * 2, 15_000);
   }
 
-  /** Reconnects now (e.g. the phone came back to the app). */
+  /** The line is dead: starts over at once. (Closing a dead socket and waiting for the
+   *  browser to agree takes it many seconds, in which nothing would work.) */
+  private hangUp(session: Session) {
+    if (this.session !== session) return;
+    this.delay = 1000;
+    this.restart(0);
+  }
+
+  /** Makes sure the line really works; if it doesn't, starts over. */
+  private async check(session: Session, ms: number): Promise<boolean> {
+    const ok = await session.alive(ms);
+    if (!ok) this.hangUp(session);
+    return ok;
+  }
+
+  /** The user is back (the tab is shown again, the PC woke up, the network returned): a line
+   *  that was quiet has to prove itself, and one that is down is tried right away. */
   nudge() {
     if (this.closed) return;
-    if (!this.session || this.session.ws.readyState !== WebSocket.OPEN) {
+    const session = this.session;
+    if (session && session.ws.readyState === WebSocket.OPEN) {
+      const quiet = Date.now() - session.heard;
+      // Even a tab in the background hears something every minute: no need to ask.
+      if (quiet > DEAD_QUIET) return this.hangUp(session);
+      // (Something big may be coming in slowly: that takes longer to answer.)
+      if (quiet > QUIET) void this.check(session, session.busy && quiet < LONG_QUIET ? 10_000 : 3000);
+    } else if (this.ready === null || Date.now() - this.tried > 3000) {
       this.delay = 1000;
       this.restart(0);
     }
@@ -419,7 +489,15 @@ export class LinkConnection {
       if (this.closed) return { status: 0, body: 'signed out' };
       const session = this.state === 'online' ? this.session : null;
       if (session && session.ws.readyState === WebSocket.OPEN) {
+        // Something to do after a long silence (a sleep nobody told us about): first make sure
+        // it arrives. A read is simply asked again, but a message must not get lost.
+        if (method !== 'GET' && Date.now() - session.heard > LONG_QUIET && !(await this.check(session, 4000))) continue;
+        const asked = Date.now();
+        const late = setTimeout(() => {
+          if (session.heard < asked) void this.check(session, 20_000);
+        }, 10_000);
         const res = await session.request(method, path, body);
+        clearTimeout(late);
         // This device was revoked: reconnecting runs the sign-in again, which
         // fails and sends the app back to its sign-in page.
         if (res.status === 401) this.restart(0);

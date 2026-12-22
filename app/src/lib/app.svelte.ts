@@ -665,10 +665,13 @@ class IrisApp {
       const creds = loadCredentials();
       if (creds && !location.hash.includes('pair=')) await this.connectLink(creds);
       else this.conn = 'signin';
-      // Phones pause pages in the background: reconnect when it's back.
-      document.addEventListener('visibilitychange', () => {
+      // Browsers pause pages in the background and computers sleep: make sure the connection
+      // still works as soon as the user (or the network) is back.
+      const back = () => {
         if (document.visibilityState === 'visible') this.api?.link?.nudge();
-      });
+      };
+      for (const type of ['visibilitychange', 'resume']) document.addEventListener(type, back);
+      for (const type of ['focus', 'pageshow', 'online']) window.addEventListener(type, back);
       return;
     }
     const conn = await resolveConnection();
@@ -822,9 +825,12 @@ class IrisApp {
     this.updateWatching = false;
   }
 
+  private refreshTimer: ReturnType<typeof setTimeout> | undefined;
+
   async refreshAll() {
     const api = this.api;
     if (!api) return;
+    clearTimeout(this.refreshTimer);
     // Opening or refreshing the app looks on GitHub right away (the engine
     // allows one fresh look a minute); after that, the hourly check uses its cache.
     void this.checkUpdate(true);
@@ -863,7 +869,11 @@ class IrisApp {
         else await this.loadChat(v.agentId);
       }
     } catch (e) {
-      this.error(e);
+      if (api !== this.api) return;
+      // Until this has worked the app stays locked, so it tries again by itself. (A lost
+      // connection says so in the bar on top, and coming back runs this anyway.)
+      if (!(e instanceof ApiError && e.status === 0)) this.error(e);
+      if (this.conn !== 'online') this.refreshTimer = setTimeout(() => void this.refreshAll(), 5000);
     }
   }
 

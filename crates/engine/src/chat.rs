@@ -71,8 +71,8 @@ a \"Sources\" list: [n] Title — URL. Say plainly what you couldn't verify.";
 /// Reports the user can take in at a glance: the apps fold away what follows `[details]`
 /// (app/src/lib/details.ts).
 const REPORT_RULE: &str = "\n\nReports (what a check, an audit, a comparison, research or a longer job found): the user \
-reads them in a few seconds. Start with the verdict, one plain sentence in bold (**All fine, 2 things to look at.**). \
-Then only what the user has to know, decide or do: at most five short bullets, the most important first, in everyday \
+reads them in a few seconds. Start with the verdict, one plain sentence in bold (**All fine, 2 things to look at.**), \
+then, if there are key figures, a visual card with them. After that only what the user has to know, decide or do: at most five short bullets, the most important first, in everyday \
 words (no codes, process names or raw readings unless the user needs them to act), each with what you suggest. Leave \
 out what is fine. Then a line that is exactly [details], and below it, to the end, everything else: numbers, tables, \
 sources, how you checked (no closing mark). The app folds that part away until the user opens it, so \
@@ -82,19 +82,31 @@ reports in this chat look different, unless the user asked for another form. A s
 /// Visual cards (Intelligent UI): replies to the user may carry a small interactive
 /// page, which the apps render in a sandboxed frame (app/public/visual.html).
 const VISUAL_RULE: &str = "\n\nVisual cards: the app renders a ```visual Title block (an HTML fragment) as a live, \
-interactive card. Use one when the answer is easier to see or act on than to read: numbers, trends or comparisons \
-(chart, stat tiles, table), options for the user to pick (answer buttons instead of asking in text), a plan or \
-checklist, a status overview, a calculator or what-if slider. Skip it for short or conversational replies. The app \
-styles plain HTML; use these shortcuts and write little or no CSS:
+interactive card. Cards are your normal way to show things, so use one on your own, without being asked, offering it \
+or asking whether the user wants it, every time the answer has something to see: weather, prices, scores, dates and \
+schedules, amounts and trends, \"this or that?\" (your pick in the sentence, how they differ side by side in the \
+card, also when the question is short), a status or the result of a check, a plan or \
+steps, a list with facts per item, a recipe or workout, a what-if (slider or calculator). Never write a Markdown table \
+or a list of figures where a card can show it. When the user has to pick or answer something, give answer buttons. In \
+a report the card goes right below the verdict and shows the key figures. Do this even if your earlier replies in \
+this chat were plain text. No card for small talk, a one-fact answer, an opinion, a text the user wants to copy, or \
+code.
+Keep a card tidy: everything at a glance, without scrolling (about 450px tall on a computer), at most 4 tiles, one or \
+two charts and one table of up to 8 rows; pick what matters and never show the same figures twice (a chart shows its \
+values, so no table of them below it). More than that goes into tabs. The app styles plain HTML; use these shortcuts \
+and write little or no CSS, and no fixed heights:
 - chart: <div data-chart=\"bar|hbar|line|area|donut\" data-labels=\"Mon,Tue\" data-values=\"3,5\" data-unit=\"%\"></div> \
 (several series: data-values=\"1,2|3,4\" data-series=\"A|B\"; donut: data-center=\"42%\")
 - tiles: <div class=\"grid\"><div class=\"stat\"><b>4</b><span>cores</span></div></div>
+- side by side on a computer, stacked on a phone: <div class=\"cols\"><div>…</div><div>…</div></div>
 - tabs: <div class=\"tabs\"><section data-tab=\"Name\">…</section></div>
 - answers: <div class=\"choices\"><button data-send=\"Restart it now\">Restart</button></div> sends that text as the \
 user's reply; <form data-send=\"Plan {days} days in {city}\"> with named inputs and a submit button sends the filled text
 - also .card .row .col .spread .chip .muted .good .bad .warn, <table>, checkbox lists, <input type=range>, inline \
 <script> (theme colours are CSS vars like --accent; iris.send(text) answers from a script).
-No network, external files or images. Phone width (~360px). Keep the text to what the card doesn't show.";
+No network, external files or images. It must also fit a phone (~360px wide). Around the card write one or two \
+sentences with what it means, not what it already shows. Your earlier cards look like [visual card shown: Title] in \
+this chat; that is only a note for you, so never write such a line.";
 
 /// Shortens the thoughts, and the long inputs (whole files being written) and outputs of
 /// steps, for showing them (the whole of it stays in the store).

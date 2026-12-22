@@ -10,7 +10,10 @@
 
   let { title, html, closed }: { title: string; html: string; closed: boolean } = $props();
 
-  const MAX_HEIGHT = 560;
+  /** A card is as tall as what is in it, so it is seen at a glance. Only one far taller than
+   *  a screen gets a window to scroll in. */
+  const TALLEST = 1100;
+  const WINDOW = 640;
   let showCode = $state(false);
   let full = $state(false);
   let height = $state(0);
@@ -82,15 +85,15 @@
   {#if !closed}
     <div class="visual-wait"><span class="shimmer">Building visual…</span></div>
   {:else if showCode}
-    <pre class="visual-code">{html}</pre>
+    <pre class="visual-code scroll-thin">{html}</pre>
   {:else}
-    <div class="visual-body" style:height="{height > 0 ? Math.min(height, MAX_HEIGHT) : 120}px">
+    <div class="visual-body" style:height="{height > 0 ? height > TALLEST ? WINDOW : height : 120}px">
       <iframe
         title={title || 'Visual'}
         src={frameUrl()}
         sandbox="allow-scripts"
         referrerpolicy="no-referrer"
-        scrolling={height > MAX_HEIGHT ? 'yes' : 'no'}
+        scrolling={height > TALLEST ? 'yes' : 'no'}
         class:drawn={height > 0}
         use:frame={(h) => { if (h > 0) height = h; }}
       ></iframe>
@@ -166,7 +169,8 @@
   .visual-code {
     margin: 0;
     padding: 0 14px 14px;
-    overflow-x: auto;
+    max-height: 420px;
+    overflow: auto;
     font-family: var(--font-mono);
     font-size: 12.5px;
     line-height: 1.55;

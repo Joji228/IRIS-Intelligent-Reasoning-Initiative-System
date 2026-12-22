@@ -2,7 +2,7 @@
 // Careful, Full auto), that the thinking levels differ, and that long chats are summarized
 // without forgetting. Same engine set-up as run.mjs; every command here is harmless.
 //
-//   node behaviour.mjs --engine C:\path\iris-engine.exe --only approvals|thinking|compaction|provider
+//   node behaviour.mjs --engine C:\path\iris-engine.exe --only approvals|cards|thinking|compaction|provider
 import { api, arg, data, sleep, start, stop, watchEvents } from './engine.mjs';
 import fs from 'node:fs';
 
@@ -35,6 +35,34 @@ async function until(f, seconds = 60) {
 const ended = (a) => until(async () => { const c = await a.chat(); return !c.running && c; });
 const asks = (a) => until(async () => { const w = await a.waiting(); return w.length ? w : (await a.chat()).running ? null : []; });
 const steps = (c) => c.messages.filter((m) => m.role === 'assistant').flatMap((m) => m.rounds).flatMap((r) => r.tools).filter((t) => t.name === 'run_command');
+
+/** A short question to a new agent on low thinking: did it answer with a visual card? */
+async function card(question, wanted) {
+  const a = await api('POST', '/v1/agents', { name: 'Cards', system_prompt: '', tools: [], reasoning_effort: 'low' });
+  const { thread } = await api('GET', `/v1/agents/${a.id}/chat`);
+  await api('POST', `/v1/threads/${thread.id}/messages`, { content: question });
+  const c = await until(async () => { const c = await api('GET', `/v1/threads/${thread.id}`); return !c.running && c; }, 90);
+  const text = c?.messages.at(-1)?.content ?? '';
+  const cards = [...text.matchAll(/```visual\b[^\n]*\n([\s\S]*?)```/g)].map((m) => m[1]);
+  // (Asking with the app's own question card is as good.)
+  const asks = c?.messages.at(-1)?.rounds?.some((r) => r.tools.some((t) => t.name === 'ask_user'));
+  if (arg('save')) fs.appendFileSync(arg('save'), JSON.stringify({ question, text }) + '\n');
+  await api('DELETE', `/v1/agents/${a.id}`);
+  const rows = Math.max(0, ...cards.map((h) => (h.match(/<tr/g) ?? []).length));
+  const table = /^\|.*\|\s*$/m.test(text.replace(/```[\s\S]*?```/g, ''));
+  return [(cards.length === 1 || !!asks) === wanted && cards.length < 2 && !table, `${asks ? 'a question card, ' : ''}${cards.length} card(s), ${rows} table rows, ${text.length} characters${table ? ', a Markdown table' : ''}`];
+}
+
+const cards = {
+  'Cards: figures over time': () => card('My water use was 12, 14, 11 and 18 m³ from January to April. How is it going?', true),
+  'Cards: a comparison': () => card('Induction or gas for a small kitchen?', true),
+  'Cards: another comparison': () => card('Should I take the ferry or the plane from Athens to Crete?', true),
+  'Cards: a plan': () => card('A relaxed Saturday in Athens for two, please.', true),
+  'Cards: a choice for the user': () => card('Help me pick a film genre for tonight. Ask me one thing first.', true),
+  'Cards: none for small talk': () => card('Thanks, that was really helpful!', false),
+  'Cards: none for one fact': () => card('What is the capital of Peru?', false),
+  'Cards: none for a text to copy': () => card('Write two polite lines to my neighbour about the loud music.', false),
+};
 
 const approvals = {
   async 'Ask: every command waits, then runs'() {
@@ -224,6 +252,7 @@ try {
   const only = arg('only');
   const jobs = [];
   if (only === 'approvals') for (const [name, f] of Object.entries(approvals)) jobs.push(f().then(([ok, d]) => note(name, ok, d), (e) => note(name, false, e.message)));
+  if (only === 'cards') for (const [name, f] of Object.entries(cards).filter(([n]) => n.includes(arg('name', '')))) jobs.push(f().then(([ok, d]) => note(name, ok, d), (e) => note(name, false, e.message)));
   if (only === 'compaction') jobs.push(compaction());
   if (only === 'thinking') jobs.push(thinking());
   if (only === 'provider') jobs.push(provider());

@@ -9,6 +9,8 @@
          data-series="X|Y" data-unit="%"></div>      a chart (line: series split by |)
     <div class="stat"><b>42</b><span>label</span></div>   a stat tile (.value/.label too)
     <div class="tabs"><section data-tab="Name">…</section>…</div>   tabs
+    <div class="cols"><div>…</div><div>…</div></div>   side by side where there is room
+    <div class="scroll">…</div>   a long list in a box of its own (long tables get one by themselves)
     <button data-send="text">Label</button>        sends "text" to the chat as the user
     <form data-send="Book {date} for {n}">…</form>  sends the filled-in template
   Theme colours are CSS variables (--accent, --text, --muted, --success, …).
@@ -39,18 +41,18 @@
   var KIT = [
     '*{box-sizing:border-box}',
     'html,body{margin:0;background:transparent;color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}',
-    'body{padding:14px;overflow-wrap:anywhere}',
-    'body>*+*{margin-top:12px}',
-    'h1,h2,h3,h4{margin:0 0 8px;font-weight:600;line-height:1.3}h1{font-size:20px}h2{font-size:17px}h3,h4{font-size:15px}',
+    'body{padding:2px 14px 14px;overflow-wrap:anywhere}',
+    'h1,h2,h3,h4{margin:0 0 8px;font-weight:600;line-height:1.3}h1{font-size:18px}h2{font-size:16px}h3,h4{font-size:14px;margin-bottom:6px}',
     'p{margin:0 0 8px}p:last-child{margin-bottom:0}ul,ol{margin:0 0 8px;padding-left:20px}li+li{margin-top:4px}',
     'a{color:var(--accent-hi)}',
     '.muted{color:var(--muted)}.faint{color:var(--faint)}.accent{color:var(--accent-hi)}.good{color:var(--success)}.bad{color:var(--danger)}.warn{color:var(--warn)}',
     '.small{font-size:13px}.big{font-size:22px;font-weight:600}',
     '.card{background:var(--elevated);border-radius:14px;padding:12px 14px}',
     '.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.col{display:flex;flex-direction:column;gap:10px}.spread{justify-content:space-between}',
-    '.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}',
-    '.stat{background:var(--elevated);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column}',
-    '.stat .value,.stat>b{font-size:24px;font-weight:600;line-height:1.2}.stat .label,.stat>span{font-size:12.5px;color:var(--muted)}',
+    '.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}',
+    '.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:12px 18px;align-items:start}.cols>*{min-width:0}',
+    '.stat{background:var(--elevated);border-radius:12px;padding:9px 12px;display:flex;flex-direction:column}',
+    '.stat .value,.stat>b{font-size:21px;font-weight:600;line-height:1.25}.stat .label,.stat>span{font-size:12.5px;line-height:1.35;color:var(--muted)}',
     'button,.btn{font:inherit;font-size:14px;color:var(--text);background:var(--hover);border:0;border-radius:999px;padding:9px 15px;cursor:pointer;transition:opacity .15s,background .15s}',
     'button.primary,.btn.primary{background:var(--accent);color:#fff}button.active{background:var(--accent-soft);color:var(--accent-hi)}',
     'button:active{opacity:.6}button:disabled{opacity:.4;cursor:default}',
@@ -67,18 +69,27 @@
     'input[type=checkbox],input[type=radio]{accent-color:var(--accent);width:18px;height:18px;margin:0;vertical-align:middle}',
     'label:has(>input[type=checkbox]),label:has(>input[type=radio]){display:flex;flex-direction:row;gap:10px;align-items:center;font-size:15px;color:var(--text);padding:4px 0}',
     'label:has(>input[type=checkbox]:checked){color:var(--muted);text-decoration:line-through}',
-    'table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-weight:500}tr:last-child td{border-bottom:0}',
+    'table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:5px 10px;line-height:1.4;overflow-wrap:break-word;border-bottom:1px solid var(--line)}th:first-child,td:first-child{padding-left:2px}@media (max-width:460px){table{font-size:13px}th,td{padding:5px 6px}}table.tight td,table.tight th{overflow-wrap:anywhere}th{color:var(--muted);font-weight:500}tr:last-child td{border-bottom:0}',
+    '.scroll{max-height:320px;overflow:auto;overscroll-behavior:auto}.scroll thead th{position:sticky;top:0;background:var(--surface)}',
+    // Where there is a mouse, a slim bar in the app's style (phones draw their own).
+    '@media (hover:hover){::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}',
+    '::-webkit-scrollbar-thumb{background:var(--line-strong);border:2px solid transparent;border-radius:99px;background-clip:padding-box}::-webkit-scrollbar-thumb:hover{background-color:var(--faint)}}',
+    '@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:var(--line-strong) transparent}}',
     '.bar{height:8px;border-radius:99px;background:var(--hover);overflow:hidden}.bar>i{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .3s}',
-    '.chip{display:inline-block;font-size:12.5px;padding:3px 10px;border-radius:99px;background:var(--accent-soft);color:var(--accent-hi)}',
+    '.chip{display:inline-block;font-size:12.5px;padding:3px 10px;border-radius:99px;background:var(--accent-soft);color:var(--accent-hi)}div:not(.row):not(.choices)>.chip{margin:0 6px 6px 0}',
+    '.chip.good{background:color-mix(in srgb,var(--success) 15%,transparent);color:var(--success)}.chip.warn{background:color-mix(in srgb,var(--warn) 15%,transparent);color:var(--warn)}.chip.bad{background:color-mix(in srgb,var(--danger) 15%,transparent);color:var(--danger)}',
     'hr{border:0;border-top:1px solid var(--line);margin:12px 0}',
-    'svg{max-width:100%;height:auto;display:block}svg text{fill:var(--muted);font-family:inherit}',
+    'svg{max-width:100%;height:auto;display:block}svg text{fill:var(--muted);font-family:inherit}svg .val{fill:var(--text);paint-order:stroke;stroke:var(--surface);stroke-width:3px;stroke-linejoin:round}',
     'code,.mono{font-family:ui-monospace,Consolas,monospace;font-size:.92em}',
-    '.tabbar{display:flex;gap:6px;overflow-x:auto;margin-bottom:12px}.tabbar button{flex:none;padding:7px 13px;font-size:13.5px}',
+    '.tabbar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}.tabbar button{flex:none;padding:7px 13px;font-size:13.5px}',
     '.tabbar button.on{background:var(--accent-soft);color:var(--accent-hi)}.tabs>section{display:none}.tabs>section.on{display:block}',
     '.chart-legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12.5px;color:var(--muted);margin-top:8px}',
     '.chart-legend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;vertical-align:0}',
     '.hbar{display:grid;grid-template-columns:minmax(60px,max-content) 1fr auto;gap:8px 10px;align-items:center;font-size:13.5px}',
-    '.hbar .bar{height:10px}.hbar b{font-weight:600;font-variant-numeric:tabular-nums}'
+    '.hbar .bar{height:10px}.hbar b{font-weight:600;font-variant-numeric:tabular-nums}',
+    ':is(.cols>*,section,.card)>:is(.grid,.cols,.row,.choices,.scroll,.bar,.tabs,table,ul,ol,p,[data-chart]):not(:first-child){margin-top:8px}',
+    // (Last, so it holds for headings and texts too.)
+    'body>*+*{margin-top:10px}body>*+h1,body>*+h2,body>*+h3,body>*+h4{margin-top:14px}'
   ].join('\n');
 
   // What runs inside the visual before its own code: size and error reports, the
@@ -123,8 +134,14 @@
       if (!series.length) return;
       var n = Math.max(labels.length, series[0].length);
       var all = [].concat.apply([], series);
+      var line = type === 'line' || type === 'area';
       var max = num(el.getAttribute('data-max')) || Math.max.apply(null, all.concat([0]));
       var min = Math.min.apply(null, all.concat([0]));
+      // Lines that stay in a narrow band far from zero (temperatures, prices) would be flat
+      // at the top of an empty picture: they get the height for themselves.
+      var low = Math.min.apply(null, all), high = Math.max.apply(null, all);
+      var zoomed = line && !el.hasAttribute('data-max') && low > 0 && low > (high - low);
+      if (zoomed) { var room = (high - low || Math.abs(high) || 1) * 0.35; min = low - room; max = high + room * 0.3; }
       if (max === min) max = min + 1;
 
       if (type === 'hbar') {
@@ -153,23 +170,29 @@
 
       // Drawn at the size it is shown, so its text stays the size of the rest.
       var wide = el.clientWidth || 320;
-      var W = Math.max(280, Math.min(760, wide)), H = W > 460 ? 210 : 170, L = 6, Rr = 6, T = 18, B = 22, iw = W - L - Rr, ih = H - T - B;
+      var W = Math.max(280, Math.min(760, wide)), H = line ? (W > 460 ? 150 : 140) : W > 460 ? 180 : 160, L = 6, Rr = 6, T = 18, B = 22, iw = W - L - Rr, ih = H - T - B;
       function y(x) { return T + ih - (x - min) / (max - min) * ih; }
-      var svg = '<line x1="' + L + '" x2="' + (W - Rr) + '" y1="' + y(0) + '" y2="' + y(0) + '" stroke="' + v('line-strong') + '"/>';
+      var svg = '<line x1="' + L + '" x2="' + (W - Rr) + '" y1="' + y(zoomed ? min : 0) + '" y2="' + y(zoomed ? min : 0) + '" stroke="' + v('line-strong') + '"/>';
       var step = iw / n;
       var every = Math.ceil(n / 8);
       for (var i = 0; i < n; i++) {
         if (labels[i] && i % every === 0) svg += '<text x="' + (L + step * i + step / 2) + '" y="' + (H - 6) + '" text-anchor="middle" font-size="10.5">' + esc(labels[i]) + '</text>';
       }
-      if (type === 'line' || type === 'area') {
+      if (line) {
         series.forEach(function (s, k) {
           var pts = s.map(function (x, i) { return (L + step * i + step / 2).toFixed(1) + ',' + y(x).toFixed(1); });
-          if (type === 'area' && series.length === 1) svg += '<polygon points="' + (L + step / 2) + ',' + y(0) + ' ' + pts.join(' ') + ' ' + (L + step * (s.length - 1) + step / 2) + ',' + y(0) + '" fill="' + iris.color(k) + '" opacity=".18"/>';
+          if (type === 'area' && series.length === 1) svg += '<polygon points="' + (L + step / 2) + ',' + y(zoomed ? min : 0) + ' ' + pts.join(' ') + ' ' + (L + step * (s.length - 1) + step / 2) + ',' + y(zoomed ? min : 0) + '" fill="' + iris.color(k) + '" opacity=".18"/>';
           svg += '<polyline points="' + pts.join(' ') + '" fill="none" stroke="' + iris.color(k) + '" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>';
           if (s.length <= 16) s.forEach(function (x, i) { svg += '<circle cx="' + (L + step * i + step / 2) + '" cy="' + y(x) + '" r="2.8" fill="' + iris.color(k) + '"/>'; });
           if (series.length === 1) {
-            var last = s.length - 1;
-            svg += '<text x="' + Math.min(W - Rr - 4, L + step * last + step / 2) + '" y="' + (y(s[last]) - 7) + '" text-anchor="end" font-size="10.5" style="fill:var(--text)">' + fmt(s[last], unit) + '</text>';
+            // Few points: each says its value, so nobody has to guess (or needs a table below).
+            // Many: the highest, the lowest and the last.
+            var last = s.length - 1, room4 = step >= 44;
+            var said = room4 ? s.map(function (_, i) { return i; }) : [s.indexOf(high), s.indexOf(low), last].filter(function (i, k, a) { return a.indexOf(i) === k && (i === last || (last - i) * step > 44); });
+            said.forEach(function (i) {
+              var px = L + step * i + step / 2;
+              svg += '<text x="' + Math.max(L + 14, Math.min(W - Rr - 14, px)).toFixed(1) + '" y="' + (y(s[i]) - 8).toFixed(1) + '" text-anchor="middle" font-size="10.5" class="val">' + fmt(s[i], unit) + '</text>';
+            });
           }
         });
       } else {
@@ -259,6 +282,16 @@
         try { chart(el); } catch (err) { post({ type: 'error', message: 'chart: ' + err.message }); }
       });
       [].forEach.call(document.querySelectorAll('.tabs'), tabs);
+      // A long table scrolls in a box of its own, so the rest of the card stays in view.
+      [].forEach.call(document.querySelectorAll('table'), function (t) {
+        // Words stay whole unless the table wouldn't fit otherwise.
+        if (t.offsetWidth > t.parentNode.clientWidth) t.classList.add('tight');
+        if (t.rows.length <= 13 || t.closest('.scroll')) return;
+        var box = document.createElement('div');
+        box.className = 'scroll';
+        t.parentNode.insertBefore(box, t);
+        box.appendChild(t);
+      });
       size();
       if (window.ResizeObserver) new ResizeObserver(size).observe(document.body);
     });
