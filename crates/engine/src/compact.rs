@@ -19,16 +19,52 @@ pub const DEFAULT_OTHER: u64 = 64_000;
 pub const DEFAULT_MAIN: u64 = 256_000;
 /// For models whose context window isn't known.
 const UNKNOWN_WINDOW: u64 = 32_000;
-/// How much transcript one compaction call reads at most (characters).
-const MAX_TRANSCRIPT_CHARS: usize = 240_000;
+/// How much of one long message the summary is made from (characters: its start and end).
+const MAX_MESSAGE_CHARS: usize = 6_000;
 
 /// When a conversation using `model` should be compacted (tokens): the chosen
 /// point, but always with room left in the model's window for the reply and its
 /// steps (15% of a big window, 40% of a small one).
 pub fn threshold(model: &str, override_window: Option<u64>, chosen: u64) -> u64 {
-    let window = config::known_context_window(model).or(override_window).unwrap_or(UNKNOWN_WINDOW);
+    let window = window(model, override_window);
     let room = if window >= 256_000 { window * 85 / 100 } else { window * 6 / 10 };
     chosen.min(room)
+}
+
+fn window(model: &str, override_window: Option<u64>) -> u64 {
+    config::known_context_window(model).or(override_window).unwrap_or(UNKNOWN_WINDOW)
+}
+
+/// Tells the apps a compaction started, and that it ended however it ends (also when it is
+/// dropped half way, because the user pressed Stop).
+struct Announced<'a> {
+    st: &'a AppState,
+    agent_id: &'a str,
+    thread_id: &'a str,
+    summarized: usize,
+}
+
+impl<'a> Announced<'a> {
+    fn start(st: &'a AppState, agent_id: &'a str, thread_id: &'a str) -> Self {
+        let it = Self { st, agent_id, thread_id, summarized: 0 };
+        it.emit(true);
+        it
+    }
+
+    fn emit(&self, active: bool) {
+        self.st.emit(Event::Compacting {
+            agent_id: self.agent_id.to_owned(),
+            thread_id: self.thread_id.to_owned(),
+            active,
+            summarized: self.summarized,
+        });
+    }
+}
+
+impl Drop for Announced<'_> {
+    fn drop(&mut self) {
+        self.emit(false);
+    }
 }
 
 /// The compaction point chosen for this agent (Iris has her own).
@@ -54,8 +90,9 @@ pub async fn compact(
 ) -> Result<bool, String> {
     let thread = st.store.get_thread(thread_id).map_err(|e| e.to_string())?.ok_or("the chat is gone")?;
     let all = st.store.list_messages(thread_id).map_err(|e| e.to_string())?;
+    let override_window = st.defaults.read().unwrap().context_window;
     if !force {
-        let limit = threshold(model, st.defaults.read().unwrap().context_window, chosen_for(st, agent));
+        let limit = threshold(model, override_window, chosen_for(st, agent));
         if (last_context(&all) as u64) < limit {
             return Ok(false);
         }
@@ -85,15 +122,18 @@ pub async fn compact(
             MessageRole::System => continue,
         };
         let steps: Vec<String> = m.rounds.iter().flat_map(|r| r.tools.iter().map(|t| format!("  [{}]", t.summary))).collect();
-        transcript.push_str(&format!("{who}: {}\n", tools::truncate(m.content.trim(), 3000)));
+        transcript.push_str(&format!("{who}: {}\n", tools::shorten(m.content.trim(), MAX_MESSAGE_CHARS)));
         if !steps.is_empty() {
             transcript.push_str(&steps.join("\n"));
             transcript.push('\n');
         }
         transcript.push('\n');
     }
-    if transcript.chars().count() > MAX_TRANSCRIPT_CHARS {
-        let skip = transcript.chars().count() - MAX_TRANSCRIPT_CHARS;
+    // It has to fit the model too: about two characters a token at worst, and room to answer.
+    let most = window(model, override_window) as usize * 3 / 2;
+    let chars = transcript.chars().count();
+    if chars > most {
+        let skip = chars - most;
         transcript = format!("[… earliest part omitted]\n{}", transcript.chars().skip(skip).collect::<String>());
     }
     let previous = if thread.summary.trim().is_empty() {
@@ -111,19 +151,10 @@ pub async fn compact(
         name = agent.name,
     );
     st.set_activity(thread_id, "compacting", "");
-    let progress = |active: bool, summarized: usize| {
-        st.emit(Event::Compacting { agent_id: agent.id.clone(), thread_id: thread_id.to_owned(), active, summarized })
-    };
-    progress(true, 0);
+    let mut announced = Announced::start(st, &agent.id, thread_id);
     let messages = [ChatMessage::new(Role::User, prompt)];
     let opts = ChatOptions { max_tokens: Some(2500), reasoning: Reasoning::Off, ..Default::default() };
-    let done = match client.stream_chat(model, &messages, &opts, |_| {}).await {
-        Ok(done) => done,
-        Err(e) => {
-            progress(false, 0);
-            return Err(e.to_string());
-        }
-    };
+    let done = client.stream_chat(model, &messages, &opts, |_| {}).await.map_err(|e| e.to_string())?;
     let tokens = done.usage.as_ref().map_or(0, |u| i64::from(u.prompt_tokens) + i64::from(u.completion_tokens));
     if let Some(u) = &done.usage {
         let cached = u.prompt_cache_hit_tokens.map_or(-1, i64::from);
@@ -131,14 +162,14 @@ pub async fn compact(
     }
     let summary = done.content.trim();
     if summary.is_empty() {
-        progress(false, 0);
         return Err("the model returned an empty summary".into());
     }
     let until = old.last().map(|m| m.created_at).unwrap_or(thread.summary_until);
     if let Ok(Some(thread)) = st.store.set_summary(thread_id, summary, until) {
         st.emit(Event::ThreadUpdated { thread });
     }
-    progress(false, old.len());
+    announced.summarized = old.len();
+    drop(announced);
     info!("compacted {}'s chat: {} messages into a summary ({tokens} tokens)", agent.name, old.len());
     Ok(true)
 }
@@ -151,7 +182,7 @@ pub fn client_for(st: &AppState, agent: &Agent) -> Option<(OpenAiCompatible, Str
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -173,7 +204,7 @@ mod tests {
     use iris_core::{MessageResult, NewAgent, Store};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    fn state() -> AppState {
+    pub(crate) fn state() -> AppState {
         let dir = std::env::temp_dir().join(format!("iris-compact-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         AppState {
@@ -294,6 +325,38 @@ mod tests {
         assert_eq!(seen.first().map(String::as_str), Some("compacting true 0"), "{seen:?}");
         assert!(seen.contains(&"updated".to_string()), "{seen:?}");
         assert!(seen.last().unwrap().starts_with("compacting false ") && !seen.last().unwrap().ends_with(" 0"), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn a_compacted_chat_is_not_compacted_again_by_the_next_message() {
+        let st = state();
+        let (agent, thread_id) = chat(&st, 10, 900_000);
+        let (client, server) = fake_model().await;
+        assert!(compact(&st, &agent, &thread_id, &client, "deepseek-flash", true).await.unwrap());
+        server.await.unwrap();
+        st.store.insert_message(&thread_id, MessageRole::User, "and now?", MessageStatus::Complete, None).unwrap();
+        let unused = OpenAiCompatible::new("http://127.0.0.1:9/v1", None);
+        assert!(!compact(&st, &agent, &thread_id, &unused, "deepseek-flash", false).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn stopping_a_compaction_says_it_ended() {
+        let st = state();
+        let (agent, thread_id) = chat(&st, 10, 1_000);
+        // Takes the connection and never answers.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = OpenAiCompatible::new(format!("http://{}/v1", listener.local_addr().unwrap()), None);
+        let mut events = st.events.subscribe();
+        let run = compact(&st, &agent, &thread_id, &client, "deepseek-flash", true);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(200), run).await.is_err());
+        let mut seen = vec![];
+        while let Ok(e) = events.try_recv() {
+            if let Event::Compacting { active, summarized, .. } = e {
+                seen.push((active, summarized));
+            }
+        }
+        assert_eq!(seen, [(true, 0), (false, 0)]);
+        assert!(st.store.get_thread(&thread_id).unwrap().unwrap().summary.is_empty());
     }
 
     #[tokio::test]

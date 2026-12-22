@@ -63,6 +63,12 @@ type SignIn =
   | { t: 'pair'; code: string; name: string }
   | { t: 'login'; user: string; password: string; name: string };
 
+const CONNECTION_LOST = 'connection lost';
+/** The relay didn't pick up in this long: it can't be reached. */
+const OPEN_TIMEOUT = 15_000;
+/** The engine checks a password slowly on purpose, but never this slowly. */
+const SIGN_IN_TIMEOUT = 20_000;
+
 /** One sealed session (a fresh one after every reconnect). */
 class Session {
   private sent = 0;
@@ -70,6 +76,7 @@ class Session {
   private waiters = new Map<number, (r: LinkResponse) => void>();
   private nextId = 0;
   private pendingSignIn: ((m: any) => void) | null = null;
+  private dead = false;
   onEvent: (e: IrisEvent) => void = () => {};
   onPong: () => void = () => {};
 
@@ -79,10 +86,19 @@ class Session {
     private recvKey: CryptoKey,
   ) {}
 
-  /** Opens the socket and does the handshake with the engine `key`. */
-  static async open(relay: string, key: string, onRelay: (m: { relay: string }) => void): Promise<Session> {
+  /**
+   * Opens the socket and does the handshake with the engine `key`. The caller gets the
+   * socket at once (`onSocket`) and closes it, also when this fails.
+   */
+  static async open(
+    relay: string,
+    key: string,
+    onRelay: (m: { relay: string }) => void,
+    onSocket: (ws: WebSocket) => void,
+  ): Promise<Session> {
     if (!subtle) throw new Error('This browser has no WebCrypto (an https page is needed).');
     const ws = new WebSocket(`${relay.replace(/^http/, 'ws').replace(/\/$/, '')}/link/client`);
+    onSocket(ws);
     const first = new Promise<string>((resolve, reject) => {
       ws.onmessage = (m) => {
         const text = String(m.data);
@@ -94,19 +110,22 @@ class Session {
         }
         resolve(text);
       };
-      ws.onerror = () => reject(new Error('offline'));
-      ws.onclose = () => reject(new Error('offline'));
+      ws.onerror = ws.onclose = () => reject(new Error('offline'));
     });
-    await new Promise<void>((resolve, reject) => {
-      ws.onopen = () => resolve();
-      ws.onerror = () => reject(new Error('offline'));
-    });
+    first.catch(() => {}); // it may fail before anything waits for it
+    const within = <T>(ms: number, what: string, p: Promise<T>) => {
+      let timer: ReturnType<typeof setTimeout>;
+      const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(what)), ms)));
+      return Promise.race([p, late]).finally(() => clearTimeout(timer));
+    };
+    const opened = new Promise<void>((resolve) => (ws.onopen = () => resolve()));
+    // `first` only settles before the socket opens if it failed.
+    await within(OPEN_TIMEOUT, 'offline', Promise.race([opened, first]));
 
     const mine = await subtle.generateKey(ECDH, true, ['deriveBits']);
     const myPub = new Uint8Array(await subtle.exportKey('raw', mine.publicKey));
     ws.send(JSON.stringify({ t: 'hello', v: 1, epk: b64urlEncode(myPub) }));
-    const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('server-offline')), 10_000));
-    const welcome = JSON.parse(await Promise.race([first, timeout]));
+    const welcome = JSON.parse(await within(10_000, 'server-offline', first));
     if (welcome.t !== 'welcome') throw new Error('unexpected reply from the engine');
     const eph = b64Decode(welcome.epk);
 
@@ -130,6 +149,10 @@ class Session {
       if (text.startsWith('{"relay"')) onRelay(JSON.parse(text));
       else void session.receive(text);
     };
+    // From here on a dropped connection fails whatever is waiting, the sign-in included.
+    ws.onerror = null;
+    ws.onclose = () => session.abort();
+    if (ws.readyState !== WebSocket.OPEN) throw new Error('offline'); // it dropped during the handshake
     return session;
   }
 
@@ -187,7 +210,16 @@ class Session {
 
   signIn(msg: SignIn): Promise<{ t: 'signed_in'; device: string; token?: string } | { t: 'error'; error: string }> {
     return new Promise((resolve) => {
-      this.pendingSignIn = resolve;
+      const lost = { t: 'error', error: CONNECTION_LOST } as const;
+      if (this.dead) return resolve(lost);
+      const timer = setTimeout(() => {
+        this.pendingSignIn = null;
+        resolve(lost);
+      }, SIGN_IN_TIMEOUT);
+      this.pendingSignIn = (m) => {
+        clearTimeout(timer);
+        resolve(m);
+      };
       void this.send(msg);
     });
   }
@@ -195,6 +227,7 @@ class Session {
   request(method: string, path: string, body?: unknown): Promise<LinkResponse> {
     const id = ++this.nextId;
     return new Promise((resolve) => {
+      if (this.dead) return resolve({ status: 0, body: CONNECTION_LOST });
       this.waiters.set(id, resolve);
       void this.send({ t: 'req', id, method, path, body: body === undefined ? null : body });
     });
@@ -202,9 +235,11 @@ class Session {
 
   /** Fails everything still waiting (the connection dropped). */
   abort() {
-    for (const w of this.waiters.values()) w({ status: 0, body: 'connection lost' });
+    this.dead = true;
+    for (const w of this.waiters.values()) w({ status: 0, body: CONNECTION_LOST });
     this.waiters.clear();
-    this.pendingSignIn?.({ t: 'error', error: 'connection lost' });
+    this.pendingSignIn?.({ t: 'error', error: CONNECTION_LOST });
+    this.pendingSignIn = null;
   }
 }
 
@@ -212,9 +247,11 @@ class Session {
 export async function signInOnce(relay: string, key: string, msg: SignIn): Promise<LinkCredentials> {
   let serverAway = false;
   let session: Session;
+  let ws: WebSocket | undefined;
   try {
-    session = await Session.open(relay, key, (r) => (serverAway ||= r.relay === 'offline'));
+    session = await Session.open(relay, key, (r) => (serverAway ||= r.relay === 'offline'), (s) => (ws = s));
   } catch (e) {
+    ws?.close();
     throw new Error(
       (e as Error).message === 'server-offline' || serverAway
         ? "Your server isn't connected right now. Check that it's on and Remote access is turned on."
@@ -225,7 +262,9 @@ export async function signInOnce(relay: string, key: string, msg: SignIn): Promi
   }
   try {
     const res = await session.signIn(msg);
-    if (res.t === 'error') throw new Error(res.error);
+    if (res.t === 'error') {
+      throw new Error(res.error === CONNECTION_LOST ? 'The connection dropped while signing in. Try again.' : res.error);
+    }
     const token = res.token ?? (msg.t === 'auth' ? msg.token : '');
     return { relay, key, token, device: res.device };
   } finally {
@@ -239,6 +278,8 @@ export async function signInOnce(relay: string, key: string, msg: SignIn): Promi
  */
 export class LinkConnection {
   private session: Session | null = null;
+  /** The one socket in use; an attempt whose socket isn't this one was given up. */
+  private socket: WebSocket | null = null;
   private ready: Promise<Session> | null = null;
   private closed = false;
   private delay = 1000;
@@ -283,29 +324,43 @@ export class LinkConnection {
 
   private async connect(): Promise<Session> {
     this.setState('connecting');
+    this.dropSocket();
+    let ws: WebSocket | null = null;
+    const current = () => !this.closed && this.socket === ws;
     let session: Session;
     try {
-      session = await Session.open(this.creds.relay, this.creds.key, (r) => {
-        if (r.relay === 'offline') {
-          this.setState('server-offline');
-        } else if (r.relay === 'online') {
-          // The server reconnected to the relay: its old sessions are gone.
-          this.restart(200);
-        }
-      });
+      session = await Session.open(
+        this.creds.relay,
+        this.creds.key,
+        (r) => {
+          if (!current()) return;
+          if (r.relay === 'offline') {
+            this.setState('server-offline');
+          } else if (r.relay === 'online') {
+            // The server reconnected to the relay: its old sessions are gone.
+            this.restart(200);
+          }
+        },
+        (s) => (this.socket = ws = s),
+      );
     } catch (e) {
-      this.setState((e as Error).message === 'server-offline' ? 'server-offline' : 'offline');
-      this.restart();
+      if (!current()) throw e;
+      const away = (e as Error).message === 'server-offline';
+      this.setState(away ? 'server-offline' : 'offline');
+      // While the server is away its socket stays open until the next try: the relay
+      // says on it when the server is back.
+      this.restart(this.delay, away);
       throw e;
     }
     const res = await session.signIn({ t: 'auth', token: this.creds.token });
+    if (!current()) throw new Error('replaced by a newer connection');
     if (res.t === 'error') {
-      session.ws.close();
-      if (res.error === 'connection lost') {
+      if (res.error === CONNECTION_LOST) {
         this.restart();
         throw new Error(res.error);
       }
       this.closed = true;
+      this.dropSocket();
       this.onSignedOut(res.error);
       throw new Error(res.error);
     }
@@ -329,10 +384,17 @@ export class LinkConnection {
     return session;
   }
 
-  private restart(delay = this.delay) {
+  private dropSocket() {
+    this.socket?.close();
+    this.socket = null;
+  }
+
+  private restart(delay = this.delay, keepSocket = false) {
     if (this.closed) return;
-    this.session?.ws.close();
+    const old = this.session;
     this.session = null;
+    if (!keepSocket) this.dropSocket();
+    old?.abort();
     this.ready = null;
     clearInterval(this.pingTimer);
     clearTimeout(this.timer);
@@ -376,7 +438,7 @@ export class LinkConnection {
     this.closed = true;
     clearTimeout(this.timer);
     clearInterval(this.pingTimer);
-    this.session?.ws.close();
+    this.dropSocket();
   }
 }
 

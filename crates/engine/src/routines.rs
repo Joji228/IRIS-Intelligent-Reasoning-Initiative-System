@@ -148,7 +148,22 @@ pub async fn run_forever(st: AppState) {
             .filter(|r| r.enabled && r.next_run.is_some_and(|t| t <= now))
             .collect();
         for r in due {
-            fire(&st, r).await;
+            // Each on its own: a slow command must not hold up the others. One still running
+            // is left to finish first.
+            static RUNNING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+            {
+                let mut running = RUNNING.lock().unwrap();
+                if running.contains(&r.id) {
+                    continue;
+                }
+                running.push(r.id.clone());
+            }
+            let st = st.clone();
+            tokio::spawn(async move {
+                let id = r.id.clone();
+                let _ = tokio::spawn(async move { fire(&st, r).await }).await;
+                RUNNING.lock().unwrap().retain(|x| *x != id);
+            });
         }
     }
 }
@@ -184,7 +199,7 @@ pub async fn fire(st: &AppState, mut r: Routine) {
                     "{ROUTINE_PREFIX} {}] The scheduled command {}:\n```\n{}\n```\n{}",
                     r.name,
                     if out.ok { "ran" } else { "FAILED" },
-                    truncate(&out.output, 4000),
+                    crate::tools::shorten(&out.output, 4000),
                     if out.ok { "Tell the user the result in one or two lines." } else { "Look into it and tell the user briefly what's wrong." }
                 )
             })
@@ -374,10 +389,14 @@ pub fn needs_approval(call: &ToolCall, mode: crate::api::AutoMode) -> bool {
         return false;
     }
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
-    if args["kind"].as_str() != Some("command") {
+    // Read the values the way `tool` hands them to `create` (trimmed), so the
+    // check and the routine that gets made can never disagree. Anything that
+    // isn't plainly a prompt or a heartbeat is treated as a command.
+    let field = |k: &str| args[k].as_str().map(str::trim).unwrap_or_default();
+    if matches!(field("kind"), "prompt" | "heartbeat") {
         return false;
     }
-    mode != crate::api::AutoMode::Full || crate::autoapprove::catastrophic(args["task"].as_str().unwrap_or_default()).is_some()
+    mode != crate::api::AutoMode::Full || crate::autoapprove::catastrophic(field("task")).is_some()
 }
 
 fn when(ms: Option<i64>) -> String {
@@ -441,5 +460,30 @@ mod tests {
         assert!(is_all_clear("**heartbeat_ok**"));
         assert!(!is_all_clear("HEARTBEAT_OK, but the disk is 95% full"));
         assert!(!is_all_clear("The site is down."));
+    }
+
+    #[test]
+    fn scheduled_commands_always_ask_outside_full_auto() {
+        use crate::api::AutoMode::{Careful, Full, Off};
+        let call = |kind: &str, task: &str| ToolCall {
+            id: "1".into(),
+            name: "create_routine".into(),
+            arguments: serde_json::json!({ "name": "x", "schedule": "every 30m", "kind": kind, "task": task }).to_string(),
+        };
+        // `create` trims the kind, so padded spellings make a real command routine: they must ask too.
+        for kind in ["command", " command", "command ", "\tcommand\n", "Command", "", "shell"] {
+            for mode in [Off, Careful] {
+                assert!(needs_approval(&call(kind, "Get-Date"), mode), "{kind:?} in {mode:?}");
+            }
+        }
+        for kind in ["prompt", " prompt ", "heartbeat", "heartbeat\n"] {
+            assert!(!needs_approval(&call(kind, "check the site"), Careful), "{kind:?}");
+        }
+        // Full auto: a harmless command runs; a catastrophic one still asks, however it is spelled.
+        assert!(!needs_approval(&call(" command ", "Get-Date"), Full));
+        assert!(needs_approval(&call(" command ", "  Stop-Computer -Force  "), Full));
+        // Other routine tools never ask here.
+        let list = ToolCall { id: "1".into(), name: "list_routines".into(), arguments: "{}".into() };
+        assert!(!needs_approval(&list, Off));
     }
 }

@@ -252,6 +252,7 @@ pub(crate) fn delegate(st: &AppState, me: &Agent, my_thread: &str, name: &str, t
         Err(e) => return err("Delegating failed", e.message()),
     };
     st.followups.lock().unwrap().insert(reply.id.clone(), (me.id.clone(), my_thread.to_owned(), thread.id.clone()));
+    save_followups(st);
     ok(
         format!("Handed {} a task: “{}”", target.name, truncate(task, 60).replace('\n', " ")),
         format!(
@@ -301,7 +302,9 @@ async fn check(st: &AppState, me: &Agent, my_thread: &str, task_id: &str, wait_s
     }
     let last = st.store.get_message(task_id).ok().flatten();
     // The result is collected now; no need to bring the coordinator back for it.
-    st.followups.lock().unwrap().remove(task_id);
+    if st.followups.lock().unwrap().remove(task_id).is_some() {
+        save_followups(st);
+    }
     match last {
         Some(m) if m.status == MessageStatus::Complete => {
             let mut output = format!("Result from {agent_name}:\n\n{}", truncate(&m.content, MAX_RESULT_CHARS));
@@ -372,10 +375,18 @@ fn keep(st: &AppState, me: &Agent, name: &str) -> ToolOutcome {
 }
 
 fn dismiss(st: &AppState, me: &Agent, name: &str) -> ToolOutcome {
-    let Some(target) = find(st, name) else {
-        return err(format!("No agent called “{name}”"), format!("there is no agent called {name}"));
+    // Only the exact name: a loose match must never pick who is removed.
+    let Some(target) = find(st, name).filter(|a| a.id == name || a.name.eq_ignore_ascii_case(name)) else {
+        return ok(
+            format!("{name} is not on the team"),
+            format!("There is no agent called {name}. One-off agents leave by themselves once their result is collected, so there is nothing to do."),
+        );
     };
-    if target.created_by != me.id {
+    if target.role == "main" {
+        return err(format!("Can't dismiss {}", target.name), "the Chief of Staff can't be removed");
+    }
+    // Iris runs the team; the user confirms every removal anyway. Others only undo their own.
+    if target.created_by != me.id && me.role != "main" {
         return err(
             format!("Can't dismiss {}", target.name),
             format!("you can only dismiss agents you created; {} was created by someone else", target.name),
@@ -426,6 +437,30 @@ fn remove_after_reply(st: AppState, agent_id: String, coordinator_thread: String
 /// Marks the automatic message that brings a coordinator back to a result.
 pub const UPDATE_PREFIX: &str = "[I.R.I.S. update]";
 
+/// Where the handed-out tasks are kept between restarts (see `Store::set_state`).
+const SAVED: &str = "followups";
+
+fn save_followups(st: &AppState) {
+    let json = serde_json::to_string(&*st.followups.lock().unwrap()).unwrap_or_default();
+    if let Err(e) = st.store.set_state(SAVED, &json) {
+        tracing::warn!("saving the handed-out tasks: {e}");
+    }
+}
+
+/// Puts back who waits for which task after a restart, and brings back the coordinators
+/// whose tasks ended with it.
+pub fn restore(st: &AppState) {
+    let Some(saved) = st.store.get_state(SAVED).ok().flatten() else { return };
+    let saved: std::collections::HashMap<String, (String, String, String)> = serde_json::from_str(&saved).unwrap_or_default();
+    let mut waiting: Vec<String> = saved.values().map(|(_, thread, _)| thread.clone()).collect();
+    waiting.sort();
+    waiting.dedup();
+    *st.followups.lock().unwrap() = saved;
+    for thread in waiting {
+        after_reply(st, &thread);
+    }
+}
+
 /// Called whenever a reply ends. If it was a delegated task whose
 /// coordinator has gone idle, or a coordinator's reply that ended with
 /// finished results still uncollected, the coordinator gets an automatic
@@ -446,8 +481,21 @@ pub fn after_reply(st: &AppState, thread_id: &str) {
             .collect()
     };
     for (task, coord, coord_thread, task_thread) in due {
-        st.followups.lock().unwrap().remove(&task);
-        let Ok(Some(coordinator)) = st.store.get_agent(&coord) else { continue };
+        let Ok(Some(coordinator)) = st.store.get_agent(&coord) else {
+            st.followups.lock().unwrap().remove(&task);
+            save_followups(st);
+            continue;
+        };
+        // Busy: another finished task's update (or a message) got there first. This one stays
+        // on the list, and that reply's end comes back here for it.
+        let Ok(cancel) = api::claim_thread(st, &coord_thread, &coordinator.id) else { continue };
+        if st.followups.lock().unwrap().remove(&task).is_none() {
+            // Collected in the meantime: nothing to report after all.
+            api::release_thread(st, &coord_thread);
+            crate::queue::start_next(st, &coord_thread);
+            continue;
+        }
+        save_followups(st);
         let worker = st
             .store
             .get_thread(&task_thread)
@@ -456,7 +504,6 @@ pub fn after_reply(st: &AppState, thread_id: &str) {
             .and_then(|t| st.store.get_agent(&t.agent_id).ok().flatten())
             .map(|a| a.name)
             .unwrap_or_else(|| "The agent".into());
-        let Ok(cancel) = api::claim_thread(st, &coord_thread, &coordinator.id) else { continue };
         let content = format!(
             "{UPDATE_PREFIX} {worker} has finished the task you gave it (task_id: {task}). Collect the result \
              with check_task and report back to the user."
@@ -482,6 +529,56 @@ mod injection_tests {
         assert_eq!(pick_tools(&json!(["web_search", "shell", "bogus", "team"]), false), vec!["web_search", "shell"]);
         assert_eq!(pick_tools(&json!([]), false), vec!["web_search", "web_fetch", "get_time", "files"]);
         assert_eq!(pick_tools(&Value::Null, false), vec!["web_search", "web_fetch", "get_time", "files"]);
+    }
+
+    /// Two agents finish while the coordinator is still writing: it hears about both.
+    #[tokio::test]
+    async fn every_finished_task_is_reported() {
+        let st = crate::compact::tests::state();
+        let agent = |name: &str| {
+            let a = st.store.create_agent(serde_json::from_value(json!({ "name": name })).unwrap()).unwrap();
+            let t = st.store.chat_thread(&a.id, name).unwrap();
+            (a, t.id)
+        };
+        let (boss, boss_chat) = agent("Boss");
+        for name in ["Bee", "Cee"] {
+            let (_, chat) = agent(name);
+            let task = st.store.insert_message(&chat, MessageRole::Assistant, "done", MessageStatus::Complete, None).unwrap();
+            st.followups.lock().unwrap().insert(task.id, (boss.id.clone(), boss_chat.clone(), chat));
+        }
+        let updates = || -> Vec<String> {
+            let all = st.store.list_messages(&boss_chat).unwrap();
+            all.into_iter().filter(|m| m.content.starts_with(UPDATE_PREFIX)).map(|m| m.content).collect()
+        };
+
+        // The coordinator's own reply ends. (Its replies here fail at once: no model is set
+        // up. That is an end like any other.)
+        after_reply(&st, &boss_chat);
+        let started = Instant::now();
+        while (updates().len() < 2 || st.is_thread_running(&boss_chat)) && started.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let got = updates();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got.iter().any(|m| m.contains("Bee has finished")) && got.iter().any(|m| m.contains("Cee has finished")));
+        assert!(st.followups.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&*st.data_dir);
+    }
+
+    #[test]
+    fn iris_can_dismiss_anyone_but_only_by_the_exact_name() {
+        let st = crate::compact::tests::state();
+        let agent = |v: Value| st.store.create_agent(serde_json::from_value(v).unwrap()).unwrap();
+        let iris = agent(json!({ "name": "Iris", "role": "main" }));
+        let bee = agent(json!({ "name": "Beekeeper" }));
+        let cee = agent(json!({ "name": "Cee" }));
+        assert!(!dismiss(&st, &bee, "Cee").ok, "others only remove what they created");
+        assert!(!dismiss(&st, &iris, "Iris").ok);
+        // Part of a name removes nobody, and someone already gone is no error.
+        assert!(dismiss(&st, &iris, "Bee").ok);
+        assert_eq!(st.store.list_agents().unwrap().len(), 3);
+        assert!(dismiss(&st, &iris, "cee").ok);
+        assert!(st.store.get_agent(&cee.id).unwrap().is_none() && st.store.get_agent(&bee.id).unwrap().is_some());
     }
 
     #[test]

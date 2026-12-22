@@ -12,7 +12,7 @@
     return symbols[currency] ? `${symbols[currency]}${value}` : `${value} ${currency}`;
   };
   const credit = $derived(app.balance ? money(app.balance.total, app.balance.currency) : '—');
-  const low = $derived(!!app.balance && (!app.balance.available || Number(app.balance.total) < 0.5));
+  const low = $derived(app.creditLow);
   const detail = $derived(
     app.balance
       ? `${app.defaultModel?.provider_name ?? 'API'} credit: ${credit} (topped up ${money(app.balance.topped_up, app.balance.currency)}, granted ${money(app.balance.granted, app.balance.currency)}) · updated ${relativeTime(app.balanceUpdated)}${app.balancePaused ? ' · auto-refresh paused while idle' : ''}`
@@ -20,18 +20,19 @@
   );
 </script>
 
-<div class="flex shrink-0 items-center rounded-full border border-line bg-surface/70 pr-0.5 pl-2.5 {low ? 'border-warn/50' : ''}">
+<!-- Click for the account; the figure refreshes by itself, and on a click of the arrow. -->
+<div class="group flex shrink-0 items-center rounded-full pl-2.5 transition hover:bg-hover/60">
   <button
-    class="flex items-center gap-1.5 py-1 text-[13px] font-semibold tabular-nums transition {low ? 'text-warn' : 'text-muted hover:text-text'}"
+    class="flex items-center gap-1.5 py-1.5 text-[12.5px] tabular-nums transition {low ? 'font-medium text-warn' : 'text-faint hover:text-text'}"
     onclick={() => (app.modal = { kind: 'settings', tab: 'providers' })}
     use:tip={detail}
     data-tip-side="bottom"
   >
-    <Wallet size={14} class="shrink-0" />
+    <Wallet size={13} class="shrink-0" />
     {credit}
   </button>
   <button
-    class="ml-0.5 rounded-full p-1.5 text-faint transition hover:bg-hover hover:text-text"
+    class="rounded-full p-1.5 text-faint opacity-0 transition group-hover:opacity-100 hover:text-text focus-visible:opacity-100 {app.balanceLoading ? 'opacity-100' : ''}"
     onclick={() => app.refreshBalance(true)}
     use:tip={'Refresh credit'}
     data-tip-side="bottom"

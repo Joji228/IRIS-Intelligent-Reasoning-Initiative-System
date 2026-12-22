@@ -62,7 +62,7 @@ pub fn reply_read_outside(m: &Message) -> bool {
 /// Tools whose results hold the user's own information (what a planted instruction would
 /// want to carry out).
 pub fn is_private_tool(name: &str) -> bool {
-    matches!(name, "read_file" | "list_files" | "search_chats" | "get_settings" | "list_accounts" | "run_command" | "check_task")
+    matches!(name, "read_file" | "list_files" | "search_chats" | "get_settings" | "list_accounts" | "run_command" | "check_command" | "check_task" | "search_files")
         || name.starts_with(tools::MCP_PREFIX)
 }
 

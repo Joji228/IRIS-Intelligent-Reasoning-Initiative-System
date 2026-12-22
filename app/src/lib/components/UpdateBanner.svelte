@@ -12,7 +12,7 @@
 </script>
 
 {#if show && u}
-  <div class="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-line bg-accent-soft px-3 py-1.5 text-[12.5px] animate-fade-in">
+  <div class="flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-line bg-surface px-3 py-1.5 text-[12.5px] animate-fade-in">
     {#if busy}
       <LoaderCircle size={14} class="animate-spin" />
       <span>

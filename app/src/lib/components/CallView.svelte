@@ -12,6 +12,7 @@
   import { fade, fly, scale } from 'svelte/transition';
   import { cubicOut, backOut } from 'svelte/easing';
   import { app } from '../app.svelte';
+  import { purposeOf } from '../steps';
   import { call } from '../call/call.svelte';
   import AgentAvatar from './AgentAvatar.svelte';
 
@@ -95,6 +96,7 @@
 <div
   class="call fixed inset-0 z-50 flex flex-col overflow-hidden"
   style="--tint: {agent.color || '#c4b5fd'}"
+  data-theme="dark"
   data-tone={tone}
   role="dialog"
   aria-label="Call with {agent.name}"
@@ -171,8 +173,9 @@
       <div class="mb-3 max-h-72 space-y-3 overflow-y-auto scroll-thin">
         {#each approvals as a (a.id)}
           <div class="approval" in:fly={{ y: 12, duration: 320, easing: cubicOut }} out:fade={{ duration: 180 }}>
-            <div class="flex items-center gap-2 text-[14px] font-semibold text-[#fbbf24]"><ShieldAlert size={16} /> Needs your OK</div>
-            <div class="mt-2 font-mono text-[13px] break-words text-[#ececf1]">{a.summary}</div>
+            <div class="flex items-center gap-2 text-[14px] font-semibold text-[#fbbf24]"><ShieldAlert size={16} /> {purposeOf(a.arguments) || 'Needs your OK'}</div>
+            {#if a.reason}<div class="mt-0.5 text-[13px] text-[#a3a3b8]">{a.reason}</div>{/if}
+            <div class="mt-2 max-h-28 overflow-y-auto font-mono text-[12.5px] break-words text-[#ececf1] scroll-thin">{a.summary}</div>
             <div class="mt-3 flex gap-2">
               <button class="ok" onclick={() => app.decide(a.id, true)}><Check size={16} /> Approve</button>
               <button class="no" onclick={() => app.decide(a.id, false)}><X size={16} /> Deny</button>

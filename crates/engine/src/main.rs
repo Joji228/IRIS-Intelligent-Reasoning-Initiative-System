@@ -12,6 +12,7 @@ mod design;
 mod develop;
 mod events;
 mod guide;
+mod jobs;
 mod link;
 mod mcp;
 mod memory;
@@ -162,11 +163,18 @@ async fn main() -> Result<()> {
     info!("I.R.I.S. engine v{} starting, data dir {}", env!("CARGO_PKG_VERSION"), data_dir.display());
 
     let cfg = config::load(&data_dir)?;
+    // Take the port before touching anything else. It also tells whether another engine is
+    // already running on this data: if so this one stops here, before it could mark that
+    // one's running replies as interrupted, run its routines or take over its relay link.
+    let addr: SocketAddr = std::env::var("IRIS_ADDR")
+        .unwrap_or(cfg.server.addr.clone())
+        .parse()
+        .context("server address must look like 0.0.0.0:7700")?;
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("cannot listen on {addr} (is I.R.I.S. already running?)"))?;
+
     let store = Arc::new(Store::open(&data_dir.join("iris.db")).context("opening database")?);
-    let interrupted = store.fail_interrupted_messages()?;
-    if interrupted > 0 {
-        warn!("marked {interrupted} reply(ies) interrupted by the last shutdown as failed");
-    }
 
     let providers = Providers::from_config(&cfg.providers);
     seed_default_agent(&store, &providers)?;
@@ -196,11 +204,6 @@ async fn main() -> Result<()> {
         .build()
         .context("building the HTTP client")?;
 
-    let addr: SocketAddr = std::env::var("IRIS_ADDR")
-        .unwrap_or(cfg.server.addr)
-        .parse()
-        .context("server address must look like 0.0.0.0:7700")?;
-
     let link = Arc::new(link::Link::new(link::Identity::load_or_create(&data_dir)?, cfg.link.clone()));
     let state = AppState {
         store,
@@ -226,6 +229,14 @@ async fn main() -> Result<()> {
     // The Developer agent (once), and an update that was installing when the engine restarted.
     develop::seed_developer(&state);
     tokio::spawn(develop::resume(state.clone()));
+    // What the last shutdown cut off goes on: replies first (they claim their chats), then
+    // the tasks agents wait for and the messages waiting behind them.
+    let (resumed, failed) = chat::resume_interrupted(&state);
+    if resumed + failed > 0 {
+        info!("after the restart: {resumed} reply(ies) go on, {failed} can't");
+    }
+    team::restore(&state);
+    queue::restore(&state);
     // Connect the MCP servers in the background (programs may take a while to start).
     {
         let st = state.clone();
@@ -245,9 +256,6 @@ async fn main() -> Result<()> {
     tokio::spawn(problems::run_forever(state.clone()));
     tokio::spawn(update::run_forever(state.clone()));
 
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("cannot listen on {addr}"))?;
     info!("listening on {addr}");
     axum::serve(listener, api::router(state))
         .with_graceful_shutdown(async {
@@ -264,19 +272,15 @@ async fn main() -> Result<()> {
 async fn watch_connectivity(st: AppState) {
     use std::sync::atomic::Ordering;
     loop {
-        let url = st
-            .default_model()
-            .and_then(|(p, _)| st.providers.read().unwrap().get(&p).map(|p| p.base_url.clone()));
-        let online = match url {
-            Some(url) if !url.contains("://localhost") && !url.contains("://127.0.0.1") => st
-                .http
-                .get(&url)
-                .timeout(std::time::Duration::from_secs(8))
-                .send()
-                .await
-                .is_ok(),
-            _ => true,
-        };
+        let mut online = st.provider_answers().await;
+        // One missed check is nothing; the red bar is for a connection that is really gone.
+        for _ in 0..2 {
+            if online {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            online = st.provider_answers().await;
+        }
         if st.online.swap(online, Ordering::Relaxed) != online {
             if online {
                 info!("the AI provider is reachable again");

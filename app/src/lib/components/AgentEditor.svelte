@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Cpu, LoaderCircle, ShieldAlert } from '@lucide/svelte';
+  import { LoaderCircle } from '@lucide/svelte';
   import { untrack } from 'svelte';
   import { app } from '../app.svelte';
   import { modelVersion } from '../format';
@@ -8,6 +8,7 @@
   import AgentAvatar from './AgentAvatar.svelte';
   import Modal from './Modal.svelte';
   import Select from './Select.svelte';
+  import Switch from './Switch.svelte';
 
   let { agentId }: { agentId: string | null } = $props();
 
@@ -164,12 +165,9 @@
     </div>
 
     <!-- Model: the default, or one of its own -->
-    <div class="rounded-xl border border-line bg-surface/60 px-4 py-3">
-      <div class="flex items-center gap-2">
-        <Cpu size={16} class="shrink-0 text-accent-hi" />
-        <span class="text-[13px] font-medium">Model</span>
-      </div>
-      <div class="mt-2.5 flex gap-2 max-sm:flex-col">
+    <div>
+      <span class="label">Model</span>
+      <div class="flex gap-2 max-sm:flex-col">
         <!-- Full width while it follows the default (no model box beside it) -->
         <Select
           class="{provider ? 'w-56!' : 'w-full!'} shrink-0 max-sm:w-full!"
@@ -191,7 +189,7 @@
         {/if}
       </div>
       <p class="hint">
-        {provider ? 'This agent always uses this model.' : 'Follows the default model from Settings → Models.'}
+        {provider ? 'This agent always uses this model.' : 'Follows the default in Settings.'}
       </p>
     </div>
 
@@ -199,38 +197,19 @@
     <div>
       <span class="label">Abilities</span>
       {#if existing?.role === 'main'}
-        <p class="rounded-xl border border-accent/30 bg-accent-soft/40 px-3 py-2.5 text-[12.5px] text-muted">
+        <p class="text-[13px] text-muted">
           Iris has every ability: {BUILT_IN_ABILITIES}, plus files and computer control. Risky steps still ask you.
         </p>
       {:else}
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div class="divide-y divide-line rounded-xl border border-line-strong">
           {#each ABILITY_GROUPS as g (g.id)}
-            {@const on = g.tools.some((t) => tools.includes(t))}
-            <button
-              class="flex items-start gap-3 rounded-xl border px-3 py-2.5 text-left transition {on
-                ? 'border-accent/55 bg-accent-soft'
-                : 'border-line-strong hover:bg-hover'}"
-              onclick={() => toggleGroup(g.tools)}
-              role="switch"
-              aria-checked={on}
-            >
-              <span
-                class="mt-0.5 flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition {on ? 'bg-accent' : 'bg-line-strong'}"
-              >
-                <span class="h-3 w-3 rounded-full bg-white transition {on ? 'translate-x-3' : ''}"></span>
-              </span>
-              <span class="min-w-0">
-                <span class="flex items-center gap-1.5 text-[13px] font-medium">
-                  {g.name}
-                  {#if g.asks}
-                    <span class="flex items-center gap-0.5 rounded-full bg-warn/12 px-1.5 py-px text-[10.5px] font-medium text-warn">
-                      <ShieldAlert size={10} /> Asks first
-                    </span>
-                  {/if}
-                </span>
-                <span class="mt-0.5 block text-[12px] leading-snug text-faint">{g.description}</span>
-              </span>
-            </button>
+            <div class="flex items-center gap-4 px-3.5 py-2.5">
+              <div class="min-w-0 flex-1">
+                <div class="text-[13px] font-medium">{g.name}{#if g.asks}<span class="ml-2 text-[11.5px] font-normal text-warn">asks first</span>{/if}</div>
+                <div class="text-[12px] leading-snug text-faint">{g.description}</div>
+              </div>
+              <Switch on={g.tools.some((x) => tools.includes(x))} label={g.name} onclick={() => toggleGroup(g.tools)} />
+            </div>
           {/each}
         </div>
         <p class="hint">

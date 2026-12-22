@@ -21,6 +21,7 @@ docs/PLAN.md export-ignore
 docs/security-fix-plan.md export-ignore
 docs/REMOTE-PLAN.md export-ignore
 docs/PRIVATE-WORKFLOW.md export-ignore
+docs/COMPETITIVE-PLAN.md export-ignore
 .claude/** export-ignore
 scripts/.env.example export-ignore
 scripts/export-public.sh export-ignore

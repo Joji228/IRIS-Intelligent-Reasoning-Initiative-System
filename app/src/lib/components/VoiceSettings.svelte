@@ -107,9 +107,9 @@
 <h3 class="text-[15px] font-semibold">Voice & calls</h3>
 <p class="mb-5 text-[12.5px] text-faint">Call an agent from its chat (the phone button), in English or Greek. You talk, it answers out loud.</p>
 
-<div class="max-w-xl space-y-4">
+<div class="space-y-4">
   <!-- Speech to text -->
-  <div class="rounded-xl border border-accent/30 bg-accent-soft/40 p-4">
+  <div class="rounded-xl border border-line p-4">
     <div class="text-[14px] font-semibold">Speech to text</div>
     <p class="mb-3 text-[12.5px] text-faint">Your voice becomes text on your server, using Groq's free Whisper.</p>
     <div class="flex items-center gap-2 text-[13px]">
@@ -120,7 +120,7 @@
       {:else if status.available}
         <span class="size-1.5 rounded-full bg-success"></span><span class="text-success">{status.provider} · {status.model} · ready</span>
       {:else}
-        <span class="size-1.5 rounded-full bg-warn"></span><span class="text-warn">Add a Groq key in Settings → AI providers (free at console.groq.com)</span>
+        <span class="size-1.5 rounded-full bg-warn"></span><span class="text-warn">Add a Groq key in Settings → Models &amp; providers (free at console.groq.com)</span>
       {/if}
     </div>
     {#if status?.available}

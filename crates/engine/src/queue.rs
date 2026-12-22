@@ -3,7 +3,7 @@
 //! stops the current reply, so the agent turns to it right away.
 
 use iris_core::{Attachment, MessageRole, MessageStatus};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     api::{self, AppState},
@@ -13,7 +13,7 @@ use crate::{
 /// Each chat's queue holds at most this many messages.
 pub const MAX_QUEUED: usize = 20;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Queued {
     pub id: String,
     pub content: String,
@@ -21,7 +21,29 @@ pub struct Queued {
     pub created_at: i64,
 }
 
+/// Where the queues are kept between restarts (see `Store::set_state`).
+const SAVED: &str = "queues";
+
+fn save(st: &AppState) {
+    if let Err(e) = serde_json::to_string(&all(st)).map_err(|e| e.to_string()).and_then(|v| st.store.set_state(SAVED, &v).map_err(|e| e.to_string())) {
+        tracing::warn!("saving the queued messages: {e}");
+    }
+}
+
+/// Puts back the messages that were waiting when the engine stopped, and sends the ones
+/// whose chat is free.
+pub fn restore(st: &AppState) {
+    let Some(saved) = st.store.get_state(SAVED).ok().flatten() else { return };
+    let saved: std::collections::HashMap<String, Vec<Queued>> = serde_json::from_str(&saved).unwrap_or_default();
+    let threads: Vec<String> = saved.keys().cloned().collect();
+    *st.queues.lock().unwrap() = saved;
+    for thread in threads {
+        start_next(st, &thread);
+    }
+}
+
 fn changed(st: &AppState, thread_id: &str, queue: Vec<Queued>) {
+    save(st);
     st.emit(Event::QueueChanged { thread_id: thread_id.to_owned(), queue });
 }
 
@@ -88,7 +110,9 @@ pub fn all(st: &AppState) -> std::collections::HashMap<String, Vec<Queued>> {
 /// Sends the next queued message, if the chat is free. Called when a reply ends.
 pub fn start_next(st: &AppState, thread_id: &str) {
     let Ok(Some(thread)) = st.store.get_thread(thread_id) else {
-        st.queues.lock().unwrap().remove(thread_id);
+        if st.queues.lock().unwrap().remove(thread_id).is_some() {
+            save(st);
+        }
         return;
     };
     let Ok(Some(agent)) = st.store.get_agent(&thread.agent_id) else { return };
@@ -119,4 +143,29 @@ pub fn start_next(st: &AppState, thread_id: &str) {
     }
     st.emit(Event::MessageCreated { message: user });
     let _ = api::start_reply(st, agent, thread_id, cancel);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn waiting_messages_survive_a_restart() {
+        let st = crate::compact::tests::state();
+        let agent = st.store.create_agent(serde_json::from_value(serde_json::json!({ "name": "Bee" })).unwrap()).unwrap();
+        let chat = st.store.chat_thread(&agent.id, "Bee").unwrap().id;
+        let _busy = api::claim_thread(&st, &chat, &agent.id);
+        push(&st, &chat, "one", vec![]).unwrap();
+        let two = push(&st, &chat, "two", vec![]).unwrap();
+        push(&st, &chat, "three", vec![]).unwrap();
+        assert!(remove(&st, &chat, &two.id));
+
+        // The engine starts again: the same data, nothing in memory.
+        let mut again = crate::compact::tests::state();
+        again.store = st.store.clone();
+        let _busy = api::claim_thread(&again, &chat, &agent.id);
+        restore(&again);
+        let waiting: Vec<String> = all(&again)[&chat].iter().map(|q| q.content.clone()).collect();
+        assert_eq!(waiting, ["one", "three"]);
+    }
 }

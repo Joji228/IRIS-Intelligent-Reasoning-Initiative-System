@@ -106,6 +106,25 @@ impl AppState {
         let _ = self.events.send(event);
     }
 
+    /// Whether the default model's provider answers at all (any answer counts). Local ones do.
+    pub async fn provider_answers(&self) -> bool {
+        let url = self.default_model().and_then(|(p, _)| self.providers.read().unwrap().get(&p).map(|p| p.base_url.clone()));
+        match url {
+            Some(url) if !url.contains("://localhost") && !url.contains("://127.0.0.1") => {
+                self.http.get(&url).timeout(std::time::Duration::from_secs(8)).send().await.is_ok()
+            }
+            _ => true,
+        }
+    }
+
+    /// Waits for the provider to be reachable, at most `max`.
+    pub async fn wait_until_online(&self, max: std::time::Duration) {
+        let since = Instant::now();
+        while since.elapsed() < max && !self.provider_answers().await {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    }
+
     fn is_running(&self, thread_id: &str) -> bool {
         self.runs.lock().unwrap().contains_key(thread_id)
     }
@@ -422,6 +441,7 @@ pub fn router(state: AppState) -> Router {
         .route("/problems/{id}/retry", post(retry_problem))
         .route("/threads/{id}", get(get_thread).patch(patch_thread).delete(delete_thread))
         .route("/threads/{id}/messages", post(post_message))
+        .route("/messages/{id}", get(get_message))
         .route(
             "/threads/{id}/attachments",
             post(upload_attachment).layer(axum::extract::DefaultBodyLimit::max(crate::attachments::MAX_BYTES * 4 / 3 + 4096)),
@@ -1107,12 +1127,43 @@ async fn create_thread(
 }
 
 /// An agent's one ongoing chat (created on first use), with its messages.
-async fn get_chat(State(st): State<AppState>, Path(agent_id): Path<String>) -> ApiResult<Json<ThreadDetail>> {
+/// Which part of a chat to send. Without `last`, all of it as it is.
+#[derive(Deserialize)]
+struct ChatPage {
+    /// Only this many of the newest messages, with long step outputs shortened
+    /// (`GET /messages/{id}` has them in full).
+    last: Option<usize>,
+    /// Only messages older than this one.
+    before: Option<String>,
+}
+
+async fn get_chat(
+    State(st): State<AppState>,
+    Path(agent_id): Path<String>,
+    axum::extract::Query(page): axum::extract::Query<ChatPage>,
+) -> ApiResult<Json<ThreadDetail>> {
     let agent = st.store.get_agent(&agent_id)?.ok_or_else(|| ApiError::not_found("agent"))?;
     let thread = st.store.chat_thread(&agent.id, &agent.name)?;
-    let messages = st.store.list_messages(&thread.id)?;
+    let (mut messages, older) = match page.last {
+        Some(n) => st.store.latest_messages(&thread.id, n.clamp(1, 200), page.before.as_deref())?,
+        None => (st.store.list_messages(&thread.id)?, 0),
+    };
+    if page.last.is_some() {
+        for m in messages.iter_mut() {
+            chat::lighten(&mut m.rounds);
+            // The rounds have it.
+            if !m.rounds.is_empty() {
+                m.reasoning.clear();
+            }
+        }
+    }
     let running = st.is_running(&thread.id);
-    Ok(Json(ThreadDetail { thread, messages, running }))
+    Ok(Json(ThreadDetail { thread, messages, running, older }))
+}
+
+/// One message, whole.
+async fn get_message(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Message>> {
+    Ok(Json(st.store.get_message(&id)?.ok_or_else(|| ApiError::not_found("message"))?))
 }
 
 /// Empties an agent's chat (its memory files stay).
@@ -1126,7 +1177,7 @@ async fn clear_chat(State(st): State<AppState>, Path(agent_id): Path<String>) ->
     // The files people attached go with the messages.
     crate::attachments::remove_threads(&st.data_dir, std::slice::from_ref(&thread.id));
     st.emit(Event::ThreadUpdated { thread: thread.clone() });
-    Ok(Json(ThreadDetail { thread, messages: Vec::new(), running: false }))
+    Ok(Json(ThreadDetail { thread, messages: Vec::new(), running: false, older: 0 }))
 }
 
 /// Summarizes the older part of an agent's chat now.
@@ -1144,7 +1195,7 @@ async fn compact_chat(State(st): State<AppState>, Path(agent_id): Path<String>) 
     if !done {
         return Err(ApiError::bad_request("the chat is too short to compact"));
     }
-    get_chat(State(st), Path(agent_id)).await
+    get_chat(State(st), Path(agent_id), axum::extract::Query(ChatPage { last: None, before: None })).await
 }
 
 // ---- account vault (passwords go in, never come out) -----------------------------
@@ -1384,6 +1435,8 @@ struct ThreadDetail {
     messages: Vec<Message>,
     /// True while a reply is being generated.
     running: bool,
+    /// How many older messages were left out (see `ChatPage`).
+    older: usize,
 }
 
 async fn get_thread(
@@ -1393,7 +1446,7 @@ async fn get_thread(
     let thread = st.store.get_thread(&id)?.ok_or_else(|| ApiError::not_found("thread"))?;
     let messages = st.store.list_messages(&id)?;
     let running = st.is_running(&id);
-    Ok(Json(ThreadDetail { thread, messages, running }))
+    Ok(Json(ThreadDetail { thread, messages, running, older: 0 }))
 }
 
 #[derive(Deserialize)]
@@ -1572,6 +1625,15 @@ pub(crate) fn claim_thread(st: &AppState, thread_id: &str, agent_id: &str) -> Ap
 
 pub(crate) fn release_thread(st: &AppState, thread_id: &str) {
     st.runs.lock().unwrap().remove(thread_id);
+}
+
+/// Claims the chat of a reply that goes on after a restart; `None` if it is taken already.
+pub(crate) fn claim_reply(st: &AppState, reply: &Message, agent: &Agent) -> Option<CancellationToken> {
+    let cancel = claim_thread(st, &reply.thread_id, &agent.id).ok()?;
+    if let Some(run) = st.runs.lock().unwrap().get_mut(&reply.thread_id) {
+        run.message_id = reply.id.clone();
+    }
+    Some(cancel)
 }
 
 /// Inserts the reply placeholder and starts generating it in the background.

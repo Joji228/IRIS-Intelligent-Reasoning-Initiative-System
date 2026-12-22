@@ -1,31 +1,15 @@
 <script lang="ts">
-  import { ChevronRight, Sparkles } from '@lucide/svelte';
+  // The model's thoughts as one quiet line: the sentence it is at, or was last at.
+  import { Sparkles } from '@lucide/svelte';
+  import { thought } from '../steps';
 
   let { text, live }: { text: string; live: boolean } = $props();
-  // Folded unless the user opens it (also while the model is still thinking),
-  // so long reasoning never floods the chat.
-  let open = $state(false);
-  const expanded = $derived(open);
+  const line = $derived(thought(text));
 </script>
 
-<div class="mb-3">
-  <button
-    class="flex items-center gap-1.5 rounded-md py-0.5 text-[13px] text-muted hover:text-text"
-    onclick={() => (open = !open)}
-  >
-    <Sparkles size={13} class="text-accent-hi" />
-    {#if live}
-      <span class="shimmer font-medium">Thinking…</span>
-    {:else}
-      <span>Thought process</span>
-    {/if}
-    <ChevronRight size={14} class="transition-transform {expanded ? 'rotate-90' : ''}" />
-  </button>
-  {#if expanded}
-    <div
-      class="selectable mt-2 max-h-72 overflow-y-auto border-l-2 border-line-strong pl-3 text-[13px] leading-relaxed whitespace-pre-wrap text-faint scroll-thin"
-    >
-      {text}
-    </div>
-  {/if}
-</div>
+{#if line || live}
+  <div class="mb-1.5 flex max-w-full items-center gap-2 py-1 text-[13px] text-faint" title={line}>
+    <Sparkles size={14} class="shrink-0 {live ? 'text-accent-hi' : ''}" />
+    <span class="min-w-0 truncate {live ? 'shimmer' : ''}">{line || 'Thinking…'}</span>
+  </div>
+{/if}

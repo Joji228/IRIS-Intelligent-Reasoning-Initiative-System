@@ -12,6 +12,7 @@ export type OrbState =
   | 'working'
   | 'team'
   | 'reviewing'
+  | 'compacting'
   | 'waiting'
   | 'designing'
   | 'celebrate'
@@ -22,8 +23,8 @@ export type OrbState =
 
 /** One face: each eye's shape and place, the brows, and the eye style. */
 export interface Face {
-  /** Eye style: open pills, smiling arcs (^ ^) or closed lines. */
-  eyes: 'open' | 'happy' | 'closed';
+  /** Eye style: open pills, smiling arcs (^ ^), closed lines, stars or little crosses. */
+  eyes: 'open' | 'happy' | 'closed' | 'star' | 'cross';
   /** Left and right eye: [scaleX, scaleY, rotate°, dx, dy]. */
   l: [number, number, number, number, number];
   r: [number, number, number, number, number];
@@ -53,6 +54,10 @@ export const FACES = {
   proud: { eyes: 'happy', l: eye(1.06, 1, -6, 0, -0.6), r: eye(1.06, 1, 6, 0, -0.6), brows: [-8, 8, -1.6] },
   wink: { eyes: 'open', l: eye(1.06, 1.06), r: eye(1, 0.14, 0, 0, 0.8), brows: [-6, 6, -1.2] },
   sad: { eyes: 'open', l: eye(1, 0.6, 14, 0, 1.4), r: eye(1, 0.6, -14, 0, 1.4), brows: [-18, 18, -0.6] },
+  starry: { eyes: 'star', l: eye(), r: eye(), brows: [-8, 8, -2] },
+  dizzy: { eyes: 'cross', l: eye(), r: eye(), brows: [-14, 14, -0.8] },
+  squeezed: { eyes: 'closed', l: eye(1, 1, 12), r: eye(1, 1, -12), brows: [18, -18, 1] },
+  smirk: { eyes: 'open', l: eye(1, 0.62, 0, 0.8, 0.6), r: eye(1.04, 0.95, 0, 0.8, 0), brows: [6, 12, -0.8] },
   drowsy: { eyes: 'open', l: eye(1, 0.36, 0, 0, 1.4), r: eye(1, 0.36, 0, 0, 1.4) },
   asleep: { eyes: 'closed', l: eye(), r: eye() },
 } satisfies Record<string, Face>;
@@ -71,25 +76,59 @@ export const POOLS: Record<OrbState, FaceName[]> = {
   reviewing: ['suspicious', 'focused'],
   waiting: ['lookUp', 'worried', 'lookUp', 'soft'],
   designing: ['curious', 'wide', 'happy', 'pondering'],
-  celebrate: ['happy', 'proud', 'wink'],
-  failed: ['sad', 'worried'],
+  compacting: ['squeezed', 'determined', 'squeezed', 'focused'],
+  celebrate: ['happy', 'starry', 'proud', 'wink'],
+  failed: ['dizzy', 'sad', 'worried'],
   unread: ['wide', 'happy', 'curious'],
-  spawn: ['wide', 'happy'],
+  spawn: ['starry', 'happy'],
   spin: ['happy'],
 };
 
 /** How long each face holds in a state (ms, before a little random jitter). */
 export const HOLD: Partial<Record<OrbState, number>> = {
-  idle: 3600,
+  idle: 9000,
   reading: 900,
   searching: 1300,
   working: 1900,
   thinking: 2400,
   celebrate: 900,
   waiting: 2600,
+  compacting: 1100,
 };
 
-const SEARCH = ['web_search', 'web_fetch', 'search_chats', 'code_search', 'search_apps', 'browser_open', 'browser_click', 'browser_type', 'browser_scroll', 'browser_back', 'browser_login'];
+/** A small thing an orb with nothing to do does now and then: a movement (`act-…` in
+ *  AgentAvatar), for how long, and the face it makes. Between them it rests. */
+export interface Act {
+  name: string;
+  ms: number;
+  face?: FaceName;
+  /** How often it comes up, against the others. */
+  weight: number;
+}
+
+export const ACTS: Act[] = [
+  { name: 'blink', ms: 240, weight: 9 },
+  { name: 'blink2', ms: 520, weight: 3 },
+  { name: 'look', ms: 2300, weight: 5 },
+  { name: 'drift', ms: 4200, weight: 2 },
+  { name: 'turn', ms: 2200, weight: 3 },
+  { name: 'tilt', ms: 1700, face: 'curious', weight: 3 },
+  { name: 'twinkle', ms: 1100, weight: 3 },
+  { name: 'orbit', ms: 1500, face: 'lookUp', weight: 2 },
+  { name: 'hop', ms: 850, face: 'happy', weight: 1.5 },
+  { name: 'sway', ms: 1800, face: 'happy', weight: 1.5 },
+  { name: 'peek', ms: 1500, face: 'smirk', weight: 1.5 },
+  { name: 'yawn', ms: 1900, face: 'squeezed', weight: 0.8 },
+];
+
+/** Picks the next act; `x` is a random number from 0 to 1. */
+export function pickAct(x: number): Act {
+  let left = x * ACTS.reduce((n, a) => n + a.weight, 0);
+  for (const a of ACTS) if ((left -= a.weight) <= 0) return a;
+  return ACTS[0];
+}
+
+const SEARCH = ['web_search', 'web_fetch', 'search_chats', 'search_files', 'code_search', 'search_apps', 'browser_open', 'browser_click', 'browser_type', 'browser_scroll', 'browser_back', 'browser_login'];
 const READ = ['read_file', 'list_files', 'code_read', 'code_diff', 'browser_read', 'view_image', 'use_skill', 'get_settings', 'list_routines', 'list_accounts', 'list_models', 'get_time', 'system_status', 'code_status'];
 const TEAM = ['list_agents', 'create_agent', 'delegate_task', 'check_task', 'dismiss_agent', 'keep_agent', 'request_tools'];
 
@@ -110,7 +149,8 @@ export function orbState(opts: {
   if (waiting || activity === 'waiting') return 'waiting';
   if (activity || working) {
     const a = activity ?? 'thinking';
-    if (a === 'thinking' || a === 'compacting') return 'thinking';
+    if (a === 'thinking') return 'thinking';
+    if (a === 'compacting') return 'compacting';
     if (a === 'reviewing') return 'reviewing';
     if (a === 'designing') return 'designing';
     if (TEAM.includes(a)) return 'team';
@@ -133,6 +173,11 @@ export function phrases(state: OrbState, activity?: string): string[] {
     read_file: ['Reading files…', 'Looking it over…'],
     list_files: ['Looking at files…'],
     write_file: ['Writing it down…', 'Saving a file…'],
+    edit_file: ['Making a change…', 'Editing a file…'],
+    search_files: ['Searching the files…'],
+    check_command: ['Checking on a command…'],
+    update_plan: ['Making a plan…'],
+    retrying: ['No answer yet, trying again…'],
     run_command: ['Running a command…', 'Checking the output…'],
     view_image: ['Looking at the picture…'],
     memory: ['Making a note…'],
@@ -197,8 +242,9 @@ export function phrases(state: OrbState, activity?: string): string[] {
       return ['Zzz…'];
     case 'idle':
       return [];
+    case 'compacting':
+      return by.compacting;
     case 'thinking':
-      if (a === 'compacting') return by.compacting;
       return ['Thinking…', 'Mulling it over…', 'Piecing it together…', 'Working it out…'];
   }
   if (by[a]) return by[a];

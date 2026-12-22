@@ -112,6 +112,8 @@ export interface PendingApproval {
   arguments: string;
   summary: string;
   created_at: number;
+  /** Why the automatic check left it to you. */
+  reason?: string;
   /** More to review before deciding: a code change's diff. */
   detail?: string;
 }
@@ -145,6 +147,9 @@ export const REASONING_LEVELS = [
   { id: 'high', label: 'High' },
   { id: 'max', label: 'Max' },
 ] as const;
+
+/** The levels a model tells apart: DeepSeek treats Medium as High, so it isn't offered there. */
+export const levelsFor = (model: string) => REASONING_LEVELS.filter((l) => l.id !== 'medium' || !/deepseek/i.test(model));
 
 export const reasoningLabel = (id: string) =>
   id ? (REASONING_LEVELS.find((l) => l.id === id)?.label ?? id) : 'Auto';
@@ -181,7 +186,7 @@ export interface Balance {
 export interface SearchStatus {
   provider: 'auto' | 'tavily' | 'duckduckgo' | 'deepseek';
   has_tavily_key: boolean;
-  /** A DeepSeek provider with a key exists (Settings → AI providers). */
+  /** A DeepSeek provider with a key exists (Settings → Models & providers). */
   has_deepseek_key: boolean;
   active: 'deepseek' | 'tavily' | 'duckduckgo';
 }
@@ -355,7 +360,7 @@ export interface ProviderUpdate {
   api_key?: string;
 }
 
-/** Remote access through the relay (Settings → Remote access). */
+/** Remote access through the relay (Settings → Devices & remote access). */
 export interface LinkStatus {
   enabled: boolean;
   url: string;
@@ -397,7 +402,7 @@ export const ABILITY_GROUPS = [
   {
     id: 'connections',
     name: 'Connections',
-    description: 'Tools from services connected in Settings → Connected services (MCP servers).',
+    description: 'Tools from services connected in Settings → Web & services (MCP servers).',
     tools: ['mcp'],
     asks: true,
   },
@@ -431,6 +436,8 @@ export interface ThreadDetail {
   thread: Thread;
   messages: Message[];
   running: boolean;
+  /** How many older messages were left out (only when asked for the last few). */
+  older?: number;
 }
 
 export interface Posted {

@@ -162,7 +162,11 @@ export class IrisApi {
 
   threads = (agentId: string) => this.req<Thread[]>('GET', `/v1/agents/${agentId}/threads`);
   /** An agent's one chat (created on first use). */
-  chat = (agentId: string) => this.req<ThreadDetail>('GET', `/v1/agents/${agentId}/chat`);
+  /** The newest `last` messages (before message `before`). An older engine sends the whole chat. */
+  chat = (agentId: string, last: number, before = '') =>
+    this.req<ThreadDetail>('GET', `/v1/agents/${agentId}/chat?last=${last}${before ? `&before=${before}` : ''}`);
+  /** One message with its steps' outputs in full. */
+  message = (id: string) => this.req<Message>('GET', `/v1/messages/${id}`);
   clearChat = (agentId: string) => this.req<ThreadDetail>('POST', `/v1/agents/${agentId}/chat/clear`);
   compactChat = (agentId: string) => this.req<ThreadDetail>('POST', `/v1/agents/${agentId}/chat/compact`);
   agentMemory = (agentId: string) => this.req<MemoryText>('GET', `/v1/agents/${agentId}/memory`);

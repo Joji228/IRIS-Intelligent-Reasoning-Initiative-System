@@ -9,27 +9,25 @@
    ------------------------------------------------------------------------- */
 :root,
 [data-theme='dark'] {
-  --c-bg: #07070b;
-  --c-rail: #0b0b11;
-  --c-panel: #0f0f16;
-  --c-surface: #15151d;
-  --c-elevated: #1b1b26;
-  --c-hover: #21212d;
-  /* Chat bubbles: the agent's, and the user's own (violet). */
-  --c-bubble: #15151e;
-  --c-bubble-line: rgb(255 255 255 / 0.05);
-  --c-bubble-me: #6b46e5;
-  --c-on-bubble-me: #ffffff;
-  --c-line: rgb(255 255 255 / 0.07);
-  --c-line-strong: rgb(255 255 255 / 0.12);
+  --c-bg: #101012;
+  --c-rail: #0b0b0d;
+  --c-panel: #141416;
+  --c-surface: #19191c;
+  --c-elevated: #202024;
+  --c-hover: #28282d;
+  /* The user's own chat bubble: a quiet grey. */
+  --c-bubble-me: #26262b;
+  --c-on-bubble-me: #f1f1f3;
+  --c-line: rgb(255 255 255 / 0.06);
+  --c-line-strong: rgb(255 255 255 / 0.11);
 
-  --c-text: #ececf1;
-  --c-muted: #a3a3b8;
-  --c-faint: #6c6c82;
+  --c-text: #ededf0;
+  --c-muted: #a8a8b1;
+  --c-faint: #86868f;
 
-  --c-accent: #8b5cf6;
-  --c-accent-hi: #a78bfa;
-  --c-accent-soft: rgb(139 92 246 / 0.14);
+  --c-accent: #7a5af0;
+  --c-accent-hi: #a996fb;
+  --c-accent-soft: rgb(122 90 240 / 0.16);
   --c-on-accent: #ffffff;
 
   --c-danger: #f87171;
@@ -37,37 +35,37 @@
   --c-success: #34d399;
   --c-warn: #fbbf24;
 
-  --c-code-bg: #0d0d14;
+  --c-code-bg: #0b0b0d;
   --shadow-pop: 0 12px 40px rgb(0 0 0 / 0.5), 0 0 0 1px rgb(255 255 255 / 0.06);
   color-scheme: dark;
 }
 
 [data-theme='light'] {
-  --c-bg: #f7f7fb;
-  --c-rail: #efeff6;
-  --c-panel: #f3f3f9;
-  --c-surface: #ffffff;
+  --c-bg: #ffffff;
+  --c-rail: #f6f6f7;
+  --c-panel: #fbfbfc;
+  --c-surface: #f7f7f8;
   --c-elevated: #ffffff;
-  --c-hover: #e9e9f2;
-  --c-bubble: #ffffff;
-  --c-bubble-line: rgb(15 15 40 / 0.07);
-  --c-bubble-me: #7c3aed;
-  --c-on-bubble-me: #ffffff;
-  --c-line: rgb(15 15 40 / 0.08);
-  --c-line-strong: rgb(15 15 40 / 0.14);
+  --c-hover: #ebebee;
+  --c-bubble-me: #efeff2;
+  --c-on-bubble-me: #18181b;
+  --c-line: rgb(15 15 25 / 0.08);
+  --c-line-strong: rgb(15 15 25 / 0.14);
 
-  --c-text: #17171f;
-  --c-muted: #55556b;
-  --c-faint: #8a8aa0;
+  --c-text: #18181b;
+  --c-muted: #52525b;
+  --c-faint: #6b6b75;
 
-  --c-accent: #7c3aed;
-  --c-accent-hi: #6d28d9;
-  --c-accent-soft: rgb(124 58 237 / 0.1);
+  --c-accent: #6d4be6;
+  --c-accent-hi: #5b3bd0;
+  --c-accent-soft: rgb(109 75 230 / 0.1);
 
   --c-danger: #dc2626;
   --c-danger-soft: rgb(220 38 38 / 0.08);
+  --c-success: #047857;
+  --c-warn: #b45309;
 
-  --c-code-bg: #f4f4fa;
+  --c-code-bg: #f4f4f6;
   --shadow-pop: 0 12px 40px rgb(20 20 50 / 0.14), 0 0 0 1px rgb(15 15 40 / 0.08);
   color-scheme: light;
 }
@@ -96,8 +94,6 @@
   --color-success: var(--c-success);
   --color-warn: var(--c-warn);
   --color-code: var(--c-code-bg);
-  --color-bubble: var(--c-bubble);
-  --color-bubble-line: var(--c-bubble-line);
   --color-bubble-me: var(--c-bubble-me);
   --color-on-bubble-me: var(--c-on-bubble-me);
 
@@ -165,7 +161,7 @@ textarea {
 }
 
 ::selection {
-  background: rgb(139 92 246 / 0.35);
+  background: rgb(122 90 240 / 0.4);
 }
 
 /* Slim scrollbars that only show on hover. */
@@ -384,33 +380,6 @@ select:focus-visible {
   transform: scale(0.97);
   transition-duration: 60ms;
 }
-/* The selected Settings tab gets an accent bar that grows in. */
-.settings-tab-bar {
-  position: absolute;
-  left: 0;
-  top: 22%;
-  bottom: 22%;
-  width: 3px;
-  border-radius: 3px;
-  background: var(--color-accent);
-  animation: tab-bar 220ms cubic-bezier(0.2, 0.8, 0.2, 1.2);
-}
-@media (max-width: 767px) {
-  .settings-tab-bar {
-    left: 22%;
-    right: 22%;
-    top: auto;
-    bottom: 1px;
-    width: auto;
-    height: 2px;
-  }
-}
-@keyframes tab-bar {
-  from {
-    transform: scale(0.2);
-    opacity: 0;
-  }
-}
 /* Switching a Settings tab fades and lifts the page in. */
 .settings-pane {
   animation: pane-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -421,12 +390,12 @@ select:focus-visible {
     transform: translateY(6px);
   }
 }
-/* A small segmented switch (Settings → Approvals). */
+/* A small segmented switch (Settings → Approvals & activity). */
 .segmented {
-  @apply inline-flex shrink-0 rounded-lg border border-line-strong bg-surface p-0.5;
+  @apply inline-flex shrink-0 rounded-[10px] bg-hover/70 p-0.5;
 }
 .segmented > button {
-  @apply rounded-md px-2.5 py-1 text-[12px] text-muted;
+  @apply rounded-lg px-2.5 py-1 text-[12px] text-muted;
   transition:
     color 160ms,
     background-color 160ms,
@@ -436,26 +405,27 @@ select:focus-visible {
   @apply text-text;
 }
 .segmented > button.on {
-  @apply bg-accent-soft font-medium text-accent-hi;
+  @apply bg-elevated font-medium text-text;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25), 0 0 0 1px var(--c-line-strong);
 }
 .segmented > button:active {
   transform: scale(0.94);
 }
 /* The Animations setting: Off, or Follow Windows when Windows asks for less motion. */
 :root[data-motion='off'] :is(.btn-primary, .btn-ghost, .btn-outline, .btn-danger, .choice, .settings-tab, .segmented > button),
-:root[data-motion='off'] :is(.settings-pane, .settings-tab-bar) {
+:root[data-motion='off'] :is(.settings-pane) {
   transform: none !important;
   animation: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
   :root[data-motion='system'] :is(.btn-primary, .btn-ghost, .btn-outline, .btn-danger, .choice, .settings-tab, .segmented > button),
-  :root[data-motion='system'] :is(.settings-pane, .settings-tab-bar) {
+  :root[data-motion='system'] :is(.settings-pane) {
     transform: none !important;
     animation: none !important;
   }
 }
 .btn-primary {
-  @apply btn bg-accent text-on-accent hover:bg-accent-hi;
+  @apply btn bg-accent text-on-accent hover:brightness-110;
 }
 .btn-ghost {
   @apply btn text-muted hover:bg-hover hover:text-text;
@@ -573,7 +543,7 @@ button[aria-busy='true']::after {
 }
 
 /* highlight.js tokens tuned to the palette */
-.hljs-comment, .hljs-quote { color: #6c6c82; font-style: italic; }
+.hljs-comment, .hljs-quote { color: var(--c-faint); font-style: italic; }
 .hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-type { color: #c4b5fd; }
 .hljs-string, .hljs-regexp, .hljs-addition { color: #86efac; }
 .hljs-number, .hljs-symbol, .hljs-bullet { color: #fbbf24; }
@@ -589,8 +559,9 @@ button[aria-busy='true']::after {
 [data-theme='light'] .hljs-built_in { color: #0e7490; }
 
 /* Nobody is looking (window hidden, or no input for a while; see lib/still.ts):
-   pause every looping animation, so an idle window stops redrawing. */
-:root[data-still] *,
+   pause every looping animation, so an idle window stops redrawing. Not the ones that
+   bring something in: paused at their first frame, a new reply would stay invisible. */
+:root[data-still] *:not(.animate-fade-in, .animate-pop-in, .settings-pane, .search-hit),
 :root[data-still] *::before,
 :root[data-still] *::after {
   animation-play-state: paused !important;

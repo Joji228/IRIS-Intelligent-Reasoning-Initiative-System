@@ -15,6 +15,9 @@ pub struct PendingApproval {
     /// e.g. `Run: Get-ChildItem`.
     pub summary: String,
     pub created_at: i64,
+    /// Why it asks, in one simple sentence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// More to look at before deciding (a code change's diff).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,

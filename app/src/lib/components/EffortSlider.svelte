@@ -7,10 +7,12 @@
   // gesture.
   import { Brain } from '@lucide/svelte';
   import { onDestroy, untrack } from 'svelte';
-  import { REASONING_LEVELS } from '../types';
+  import { motionOff } from '../still';
+  import { levelsFor } from '../types';
 
   let {
     value,
+    model = '',
     onchange,
     autoLabel = 'Auto',
     autoLevel = '',
@@ -18,6 +20,8 @@
   }: {
     /** '' = Auto, else one of REASONING_LEVELS. */
     value: string;
+    /** The model it is for: not every model knows every level. */
+    model?: string;
     onchange: (level: string) => void;
     /** The pill's name: "Auto" for the default, "Default" for an agent's own level. */
     autoLabel?: string;
@@ -26,8 +30,8 @@
     autoHint?: string;
   } = $props();
 
-  const stops = REASONING_LEVELS;
-  const last = stops.length - 1;
+  const stops = $derived(levelsFor(model));
+  const last = $derived(stops.length - 1);
   const hints: Record<string, string> = {
     off: 'Answers right away',
     low: 'A quick think',
@@ -45,7 +49,8 @@
   });
   const current = $derived(pending ?? value);
   const auto = $derived(current === '');
-  const index = (level: string) => stops.findIndex((s) => s.id === level);
+  // (Medium counts as High where the model has no Medium.)
+  const index = (level: string) => stops.findIndex((s) => s.id === level || (level === 'medium' && s.id === 'high'));
   const chosen = $derived(auto ? (index(autoLevel) >= 0 ? index(autoLevel) : 2) : Math.max(0, index(current)));
 
   // ---- the thumb's motion: position in stops (fractional), driven by a spring ----
@@ -58,10 +63,6 @@
   let target = untrack(() => chosen);
   let frame = 0;
   let lastT = 0;
-
-  const reduced = () =>
-    document.documentElement.dataset.motion === 'off' ||
-    (document.documentElement.dataset.motion === 'system' && matchMedia('(prefers-reduced-motion: reduce)').matches);
 
   function step(now: number) {
     // Small fixed sub-steps keep it stable on slow frames.
@@ -85,7 +86,7 @@
   function glide(to: number, velocity = v) {
     target = to;
     v = velocity;
-    if (reduced()) {
+    if (motionOff()) {
       x = to;
       v = 0;
       return;
@@ -250,7 +251,7 @@
   .effort {
     /* Smooth deceleration, no overshoot. */
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
-    --warm: #f472b6;
+    --warm: var(--color-accent-hi);
     --tint: color-mix(in srgb, var(--warm) calc(var(--heat) * 75%), var(--color-accent));
   }
   .effort-body {
@@ -297,9 +298,7 @@
   .effort-fill {
     min-width: 10px;
     background:
-      linear-gradient(180deg, rgb(255 255 255 / 0.18), rgb(255 255 255 / 0) 60%),
       linear-gradient(90deg, var(--color-accent), var(--tint));
-    box-shadow: 0 0 calc(4px + var(--heat) * 10px) color-mix(in srgb, var(--tint) calc(15% + var(--heat) * 25%), transparent);
     transition:
       opacity 200ms ease-out,
       box-shadow 260ms ease-out;

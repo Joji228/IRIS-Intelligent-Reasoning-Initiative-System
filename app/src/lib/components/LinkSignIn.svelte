@@ -129,7 +129,7 @@
                 autocomplete="one-time-code"
                 autocapitalize="characters"
               />
-              <p class="mt-1.5 text-[12px] text-faint">On the server: Settings → Remote access → Show a pairing code. Or just scan its QR code with your phone's camera.</p>
+              <p class="mt-1.5 text-[12px] text-faint">On the server: Settings → Devices &amp; remote access → Show a pairing code. Or just scan its QR code with your phone's camera.</p>
             </div>
           {/if}
           <div>

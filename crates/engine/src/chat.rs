@@ -30,6 +30,25 @@ const MAX_HISTORY: usize = 120;
 /// Tool rounds per reply. After the last one the model is asked once more,
 /// with tools switched off, for a final answer from what it has.
 const MAX_ROUNDS: usize = 25;
+/// With a plan (`update_plan`) the agent is on a longer job and shows where it is.
+const MAX_PLANNED_ROUNDS: usize = 80;
+/// Seconds between tries when the model's provider fails in a passing way.
+#[cfg(not(test))]
+const RETRY_WAITS: [u64; 4] = [2, 5, 15, 30];
+#[cfg(test)]
+const RETRY_WAITS: [u64; 4] = [0; 4];
+/// Tries on the main provider before switching, when there is a fallback.
+const TRIES_BEFORE_FALLBACK: usize = 1;
+/// Steps that only look something up run at the same time, this many at most.
+const MAX_TOGETHER: usize = 4;
+/// The same call with the same result: from here on the model is told, then it isn't run again.
+const REPEATS_NOTED: u32 = 3;
+const REPEATS_STOPPED: u32 = 5;
+/// A step's output in the live events; the whole of it comes when the reply ends.
+pub const LIVE_OUTPUT_CHARS: usize = 1_500;
+/// A reply is continued after at most this many restarts, and only if it is this fresh.
+const MAX_RESUMES: i64 = 2;
+const RESUME_WITHIN_MS: i64 = 24 * 3_600_000;
 /// Deep research reads many sources, so it gets more steps.
 const MAX_RESEARCH_ROUNDS: usize = 45;
 /// How a message asking for deep research starts (the app's Research switch
@@ -59,6 +78,36 @@ user's reply; <form data-send=\"Plan {days} days in {city}\"> with named inputs 
 - also .card .row .col .spread .chip .muted .good .bad .warn, <table>, checkbox lists, <input type=range>, inline \
 <script> (theme colours are CSS vars like --accent; iris.send(text) answers from a script).
 No network, external files or images. Phone width (~360px). Keep the text to what the card doesn't show.";
+
+/// Shortens the thoughts, and the long inputs (whole files being written) and outputs of
+/// steps, for showing them (the whole of it stays in the store).
+pub fn lighten(rounds: &mut [Round]) {
+    fn shorten_texts(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::String(s) if s.len() > LIVE_OUTPUT_CHARS => *s = tools::shorten(s, LIVE_OUTPUT_CHARS),
+            serde_json::Value::Array(a) => a.iter_mut().for_each(shorten_texts),
+            serde_json::Value::Object(o) => o.values_mut().for_each(shorten_texts),
+            _ => {}
+        }
+    }
+    // The apps show a line of the thoughts, not all of them.
+    for r in rounds.iter_mut().filter(|r| r.reasoning.len() > LIVE_OUTPUT_CHARS) {
+        r.reasoning = tools::shorten(&r.reasoning, LIVE_OUTPUT_CHARS / 2);
+    }
+    for step in rounds.iter_mut().flat_map(|r| r.tools.iter_mut()) {
+        if step.output.len() > LIVE_OUTPUT_CHARS {
+            step.output = tools::shorten(&step.output, LIVE_OUTPUT_CHARS);
+        }
+        // Never what the user is asked to approve: they must see all of it. Still JSON
+        // afterwards: the apps read it.
+        if step.arguments.len() > LIVE_OUTPUT_CHARS && step.status != ToolStatus::AwaitingApproval {
+            if let Ok(mut args) = serde_json::from_str(&step.arguments) {
+                shorten_texts(&mut args);
+                step.arguments = args.to_string();
+            }
+        }
+    }
+}
 
 /// How a message spoken on a voice call starts (the phone app adds it and shows
 /// it as a small phone chip).
@@ -94,12 +143,23 @@ fn mode_instructions(research: bool, voice: bool) -> &'static str {
 const WRAP_UP_NOTE: &str = "[Note from I.R.I.S.] You have used every tool step allowed for this reply. Do not \
 call any more tools. Give your final answer now from what you have found so far, and say briefly what you \
 could not check yet.";
+/// Added when a reply ends while its own plan still has open steps (once per reply).
+fn open_steps_note(open: &[&str]) -> String {
+    format!(
+        "[Note from I.R.I.S.] Your plan still has open steps: {}. Do them now. If one can't be done, isn't needed or \
+         waits for something, set it to skipped with update_plan and tell the user in one line what is left. Don't \
+         repeat what you already said.",
+        open.join("; ")
+    )
+}
 /// Images are sent again only from this many of the latest messages with files.
 const RECENT_IMAGE_MESSAGES: usize = 3;
 /// Tool results from earlier replies are sent again only this long.
 const OLD_TOOL_OUTPUT_CHARS: usize = 1_500;
 /// What a tool result may add to the context at most.
 const MAX_TOOL_OUTPUT_CHARS: usize = 16_000;
+/// Commands print a lot that nobody needs; the start and the end are kept.
+const MAX_COMMAND_OUTPUT_CHARS: usize = 10_000;
 
 /// Whether the reply just before `current` read outside content (web pages,
 /// connected services). Its text is still in the conversation and may have
@@ -125,30 +185,135 @@ fn read_outside_content_before(messages: &[Message], current: &str) -> bool {
             .is_some_and(crate::outside::reply_read_outside)
 }
 
-pub async fn run(
+/// What the agent was asked to do now (the newest message from the user, another agent or a
+/// routine), and up to three requests before it, oldest first: a short "yes, go on" only
+/// makes sense with them. A chat goes on forever, so older ones say nothing about today's work.
+fn requests(messages: &[Message]) -> (String, Vec<String>) {
+    // The engine's own notes in the chat aren't requests.
+    const NOTES: [&str; 3] = [crate::team::UPDATE_PREFIX, crate::design::SETUP_PREFIX, crate::develop::RELEASE_PREFIX];
+    let mut asked = messages
+        .iter()
+        .rev()
+        .filter(|m| m.role == MessageRole::User && !NOTES.iter().any(|n| m.content.starts_with(n)))
+        .map(|m| if m.content.trim().is_empty() { "(only files, no text)".to_owned() } else { m.content.clone() });
+    let now = asked.next().unwrap_or_default();
+    let mut before: Vec<String> = asked.take(3).collect();
+    before.reverse();
+    (now, before)
+}
+
+pub async fn run(state: AppState, agent: Agent, thread_id: String, reply_id: String, cancel: CancellationToken) {
+    carry_on(state, agent, thread_id, reply_id, cancel, Vec::new()).await;
+}
+
+/// Picks up the replies a restart cut off, from their last finished step. Their chats are
+/// claimed right away (new messages queue up behind them); the replies go on once the
+/// provider can be reached. Returns how many go on and how many are given up.
+pub fn resume_interrupted(st: &AppState) -> (usize, usize) {
+    let (mut resumed, mut failed) = (0, 0);
+    for m in st.store.interrupted_messages().unwrap_or_default() {
+        let agent = st.store.get_thread(&m.thread_id).ok().flatten().and_then(|t| st.store.get_agent(&t.agent_id).ok().flatten());
+        // An update of I.R.I.S. itself restarts the engine on purpose and has its own way back
+        // (see `develop::resume`).
+        let updating = m.rounds.last().is_some_and(|r| r.tools.iter().any(|t| t.name == "code_install"));
+        let fresh = iris_core::now_ms() - m.created_at < RESUME_WITHIN_MS;
+        let claimed = agent.filter(|_| fresh && !updating).and_then(|a| {
+            let again = st.store.count_resume(&m.id).unwrap_or(i64::MAX);
+            (again <= MAX_RESUMES).then(|| crate::api::claim_reply(st, &m, &a).map(|cancel| (a, cancel))).flatten()
+        });
+        let Some((agent, cancel)) = claimed else {
+            let _ = st.store.fail_interrupted_message(&m.id);
+            failed += 1;
+            continue;
+        };
+        info!("continuing {}'s reply {} after the restart ({} steps so far)", agent.name, m.id, m.rounds.len());
+        resumed += 1;
+        let st = st.clone();
+        tokio::spawn(async move {
+            // After a restart of the whole computer the network may need a moment.
+            st.wait_until_online(std::time::Duration::from_secs(180)).await;
+            carry_on(st, agent, m.thread_id, m.id, cancel, m.rounds).await;
+        });
+    }
+    (resumed, failed)
+}
+
+/// What a step that was running when the engine stopped says instead of a result.
+const CUT_OFF: &str = "[I.R.I.S. restarted while this was running, so its result is lost. It may have done its work, \
+                       part of it or nothing: check before you repeat it.]";
+
+/// The rounds of an interrupted reply, ready to go on from: steps without a result get one
+/// that says so, and calls still waiting for the user's approval are taken out and returned,
+/// to be asked again.
+fn settle_rounds(mut rounds: Vec<Round>) -> (Vec<Round>, Vec<ToolCall>) {
+    // Text of a step that hadn't come to its tools yet: the model writes it again.
+    while rounds.last().is_some_and(|r| r.tools.is_empty()) {
+        rounds.pop();
+    }
+    let mut ask_again = Vec::new();
+    if let Some(last) = rounds.last_mut() {
+        last.tools.retain(|t| {
+            let waiting = t.status == ToolStatus::AwaitingApproval;
+            if waiting {
+                ask_again.push(ToolCall { id: t.id.clone(), name: t.name.clone(), arguments: t.arguments.clone() });
+            }
+            !waiting
+        });
+    }
+    for step in rounds.iter_mut().flat_map(|r| r.tools.iter_mut()).filter(|t| t.status == ToolStatus::Running) {
+        step.status = ToolStatus::Error;
+        step.output = CUT_OFF.into();
+        step.finished_at = Some(now_ms());
+    }
+    (rounds, ask_again)
+}
+
+/// Generates a reply; `rounds` are the ones it already has after a restart.
+async fn carry_on(
     state: AppState,
     agent: Agent,
     thread_id: String,
     reply_id: String,
     cancel: CancellationToken,
+    rounds: Vec<Round>,
 ) {
+    let resumed = !rounds.is_empty();
+    let (rounds, ask_again) = settle_rounds(rounds);
+    let steps = || rounds.iter().flat_map(|r| &r.tools);
+    let read_web = steps().any(|t| crate::outside::taints(&t.name, t.status == ToolStatus::Done, &t.output));
+    let private: String = steps()
+        .filter(|t| t.status == ToolStatus::Done && crate::outside::is_private_result(&t.name, &t.arguments))
+        .map(|t| format!("\n{}", t.output))
+        .collect();
+    let plan = steps()
+        .filter(|t| t.name == "update_plan" && t.status == ToolStatus::Done)
+        .last()
+        .and_then(|t| tools::plan::parse(&t.arguments).ok());
     let mut reply = Reply {
         state: &state,
         agent: &agent,
         thread_id: &thread_id,
         reply_id: &reply_id,
-        rounds: Vec::new(),
+        rounds,
+        resumed,
+        ask_again,
+        plan,
+        reminded: false,
+        repeats: Default::default(),
         pending_images: Vec::new(),
         handed_off: Vec::new(),
         granted: Vec::new(),
-        read_web: previous_reply_read_outside_content(&state, &thread_id, &reply_id),
-        private: String::new(),
+        read_web: read_web || previous_reply_read_outside_content(&state, &thread_id, &reply_id),
+        private,
         research: false,
         voice: false,
         commands: Vec::new(),
         cached_tokens: None,
     };
     let result = reply.generate(&cancel).await;
+    // Saved before the chat counts as free: whoever comes next (a queued message, a
+    // coordinator collecting this result) has to find the finished reply.
+    let saved = state.store.finish_message(&reply_id, &result);
     state.runs.lock().unwrap().remove(&thread_id);
     state.emit(Event::RunFinished {
         agent_id: agent.id.clone(),
@@ -163,7 +328,7 @@ pub async fn run(
         result.content.len()
     );
 
-    match state.store.finish_message(&reply_id, &result) {
+    match saved {
         // None: the thread was deleted while the reply was streaming.
         Ok(Some(message)) => state.emit(Event::MessageCompleted { message }),
         Ok(None) => {}
@@ -255,15 +420,14 @@ impl Reply<'_> {
         tools::ToolOutcome { ok: !granted.is_empty(), output, summary }
     }
 
-    /// The specialist (an idle, top-level agent with the same toolset) a
+    /// The specialist (an idle, top-level agent that was given the same toolset) a
     /// coordinator should hand this call to, once per toolset per reply.
     fn specialist_for(&self, function: &str) -> Option<(&'static str, String)> {
         // Only the coordinator hands work to specialists.
         if self.agent.role != "main" {
             return None;
         }
-        let toolset = tools::toolset_of(function)?;
-        let family = SPECIALIST_FAMILIES.iter().find(|f| f.contains(&toolset))?;
+        let toolset = tools::toolset_of(function).filter(|t| SPECIALIST_TOOLSETS.contains(t))?;
         if self.handed_off.contains(&toolset) {
             return None;
         }
@@ -274,7 +438,7 @@ impl Reply<'_> {
                 a.id != self.agent.id
                     && a.role != "main"
                     && a.created_by.is_empty()
-                    && a.tools.iter().any(|t| family.contains(&t.as_str()))
+                    && a.tools.iter().any(|t| t == toolset)
                     && !self.state.is_agent_busy(&a.id)
             })
             .map(|a| (toolset, a.name))
@@ -287,6 +451,16 @@ struct Reply<'a> {
     thread_id: &'a str,
     reply_id: &'a str,
     rounds: Vec<Round>,
+    /// Picked up after a restart, with the rounds it had.
+    resumed: bool,
+    /// Calls that were waiting for the user's approval when the engine stopped.
+    ask_again: Vec<ToolCall>,
+    /// The agent's to-do list for this reply (`update_plan`), once it made one.
+    plan: Option<Vec<tools::plan::Step>>,
+    /// Whether it was already reminded of steps it left open.
+    reminded: bool,
+    /// The same calls made again: what they returned last and how often in a row.
+    repeats: std::collections::HashMap<String, (String, u32)>,
     /// Images an agent asked to see (view_image), shown to it next round.
     pending_images: Vec<String>,
     /// Toolsets a coordinator was already pointed to its specialist for
@@ -311,11 +485,10 @@ struct Reply<'a> {
     cached_tokens: Option<i64>,
 }
 
-/// Toolsets that make an agent a specialist, in families of the same kind of
-/// work: a coordinator reaching for one is pointed to a specialist that has
-/// any toolset of that family (a health checker may use the shell or the
-/// system tools).
-const SPECIALIST_FAMILIES: &[&[&str]] = &[&["system", "shell"]];
+/// Toolsets that make an agent a specialist: a coordinator reaching for one is pointed to the
+/// agent that was given it. The shell isn't one: agents of every kind have it (a site
+/// builder's shell doesn't make it the one to check the server's health).
+const SPECIALIST_TOOLSETS: &[&str] = &["system"];
 
 /// Token usage and model across all rounds.
 #[derive(Default)]
@@ -369,7 +542,12 @@ impl Reply<'_> {
             },
         };
         // A chat close to the context limit is compacted before it continues.
-        match crate::compact::compact(self.state, self.agent, self.thread_id, &conn.client, &conn.model, false).await {
+        let compaction = crate::compact::compact(self.state, self.agent, self.thread_id, &conn.client, &conn.model, false);
+        let compacted = tokio::select! {
+            done = compaction => done,
+            _ = cancel.cancelled() => return self.finish(MessageStatus::Cancelled, None, Totals::default()),
+        };
+        match compacted {
             Ok(true) => self.state.set_activity(self.thread_id, "thinking", ""),
             Ok(false) => {}
             Err(e) => warn!("compacting {}'s chat failed: {e}", self.agent.name),
@@ -394,12 +572,30 @@ impl Reply<'_> {
         let reasoning = Reasoning::parse(&self.state.reasoning_for(self.agent));
         let mut opts = ChatOptions { tools: self.specs(), reasoning, ..Default::default() };
         let mut totals = Totals::default();
-        let max_rounds = if self.research { MAX_RESEARCH_ROUNDS } else { MAX_ROUNDS };
         // Where this reply's own steps start in `history`, and whether it already compacted.
         let mut base = history.len();
         let mut compacted_mid_reply = false;
+        if self.resumed {
+            // What was waiting for the user's approval is put to them again.
+            for call in std::mem::take(&mut self.ask_again) {
+                let last = self.rounds.len() - 1;
+                if self.run_tool(last, &call, &ctx, &conn, cancel).await.is_none() {
+                    return self.finish(MessageStatus::Cancelled, None, totals);
+                }
+            }
+            history.extend(rounds_as_history(self.rounds.clone(), MAX_TOOL_OUTPUT_CHARS, true));
+            history.push(ChatMessage::new(
+                Role::User,
+                format!(
+                    "[Note from I.R.I.S.] I.R.I.S. restarted while you were working on this. It is now {}. Carry on from where \
+                     you were; don't start over or repeat what you already told the user.",
+                    tools::now_line()
+                ),
+            ));
+        }
 
-        for round in 0..max_rounds {
+        let mut round = self.rounds.len();
+        while round < self.max_rounds() {
             if let Some(reason) = self.state.limit_reached(totals.prompt_tokens + totals.completion_tokens) {
                 return self.finish(MessageStatus::Error, Some(reason), totals);
             }
@@ -410,33 +606,54 @@ impl Reply<'_> {
 
             // ---- ask the model, streaming its output ----
             let (mut outcome, mut content, mut reasoning) = self.ask(&conn, &history, &opts, round, cancel).await;
-            // Nothing streamed yet and the provider failed: retry on the fallback.
-            if let Some(Err(e)) = &outcome {
-                if content.is_empty() && reasoning.is_empty() {
-                    if let Some(next) = fallback.take().and_then(|f| self.connect(&f).ok()) {
-                        warn!("{} failed ({e}); falling back to {} {}", conn.provider_name, next.provider_name, next.model);
-                        let notice = format!(
-                            "_{} didn't respond ({}), so this answer comes from the fallback model {} ({})._\n\n",
-                            conn.provider_name,
-                            short_error(&e.to_string()),
-                            next.model,
-                            next.provider_name
-                        );
-                        conn = next;
-                        history[0] = ChatMessage::new(Role::System, system_prompt(self.state, self.agent, self.thread_id, &conn, self.research, self.voice));
-                        self.state.emit(Event::MessageDelta {
-                            thread_id: self.thread_id.to_owned(),
-                            message_id: self.reply_id.to_owned(),
-                            round,
-                            content: Some(notice.clone()),
-                            reasoning: None,
-                        });
-                        let retry = self.ask(&conn, &history, &opts, round, cancel).await;
-                        outcome = retry.0;
-                        content = notice + &retry.1;
-                        reasoning = retry.2;
+            // The provider failed. Passing trouble gets a few more tries, further and further
+            // apart; then (or at once, if trying again is pointless) the fallback takes over.
+            let mut tries = 0;
+            while let Some(Err(e)) = &outcome {
+                let patience = if fallback.is_some() { TRIES_BEFORE_FALLBACK } else { RETRY_WAITS.len() };
+                let mut notice = String::new();
+                if e.is_transient() && tries < patience {
+                    let wait = RETRY_WAITS[tries];
+                    tries += 1;
+                    warn!("{} failed ({e}); trying again in {wait} s ({tries} of {patience})", conn.provider_name);
+                    self.state.set_activity(self.thread_id, "retrying", &format!("{} didn't answer, trying again", conn.provider_name));
+                    tokio::select! {
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(wait)) => {}
+                        _ = cancel.cancelled() => return self.finish(MessageStatus::Cancelled, None, totals),
                     }
+                    self.state.set_activity(self.thread_id, "thinking", "");
+                } else if let Some(next) = fallback.take().and_then(|f| self.connect(&f).ok()) {
+                    warn!("{} failed ({e}); falling back to {} {}", conn.provider_name, next.provider_name, next.model);
+                    notice = format!(
+                        "_{} didn't respond ({}), so this answer comes from the fallback model {} ({})._\n\n",
+                        conn.provider_name,
+                        short_error(&e.to_string()),
+                        next.model,
+                        next.provider_name
+                    );
+                    conn = next;
+                    tries = 0;
+                    history[0] = ChatMessage::new(Role::System, system_prompt(self.state, self.agent, self.thread_id, &conn, self.research, self.voice));
+                } else {
+                    break;
                 }
+                // The step starts over: clients drop the half that had arrived.
+                if !content.is_empty() || !reasoning.is_empty() {
+                    self.publish();
+                }
+                if !notice.is_empty() {
+                    self.state.emit(Event::MessageDelta {
+                        thread_id: self.thread_id.to_owned(),
+                        message_id: self.reply_id.to_owned(),
+                        round,
+                        content: Some(notice.clone()),
+                        reasoning: None,
+                    });
+                }
+                let retry = self.ask(&conn, &history, &opts, round, cancel).await;
+                outcome = retry.0;
+                content = notice + &retry.1;
+                reasoning = retry.2;
             }
             self.rounds[round].content = content.clone();
             self.rounds[round].reasoning = reasoning.clone();
@@ -460,6 +677,14 @@ impl Reply<'_> {
 
             // ---- a final answer ends the reply ----
             if done.tool_calls.is_empty() {
+                // ---- unless its own plan says there is more to do ----
+                if let Some(note) = self.unfinished(&content) {
+                    self.reminded = true;
+                    history.push(ChatMessage::assistant(content, reasoning, Vec::new()));
+                    history.push(ChatMessage::new(Role::User, note));
+                    round += 1;
+                    continue;
+                }
                 return self.finish(MessageStatus::Complete, None, totals);
             }
 
@@ -475,12 +700,18 @@ impl Reply<'_> {
                 })
                 .collect();
             history.push(ChatMessage::assistant(content, reasoning, calls.clone()));
-            for call in &calls {
-                let output = match self.run_tool(round, call, &ctx, &conn, cancel).await {
-                    Some(output) => output,
-                    None => return self.finish(MessageStatus::Cancelled, None, totals),
+            let mut left = calls.as_slice();
+            while !left.is_empty() {
+                // Lookups in a row don't depend on each other: they run at the same time.
+                let together = left.iter().take_while(|c| self.only_looks(c)).count().max(1);
+                let (now, later) = left.split_at(together);
+                let outputs = match now {
+                    [call] => self.run_tool(round, call, &ctx, &conn, cancel).await.map(|o| vec![o]),
+                    _ => self.run_together(round, now, &ctx, cancel).await,
                 };
-                history.push(ChatMessage::tool_result(&call.id, output));
+                let Some(outputs) = outputs else { return self.finish(MessageStatus::Cancelled, None, totals) };
+                history.extend(now.iter().zip(outputs).map(|(call, output)| ChatMessage::tool_result(&call.id, output)));
+                left = later;
             }
             // A question was put to the user: the reply ends on it, and their
             // answer starts the next one.
@@ -502,7 +733,12 @@ impl Reply<'_> {
             );
             if !compacted_mid_reply && totals.context.is_some_and(|c| c.max(0) as u64 >= ceiling) {
                 compacted_mid_reply = true;
-                match crate::compact::compact(self.state, self.agent, self.thread_id, &conn.client, &conn.model, true).await {
+                let compaction = crate::compact::compact(self.state, self.agent, self.thread_id, &conn.client, &conn.model, true);
+                let compacted = tokio::select! {
+                    done = compaction => done,
+                    _ = cancel.cancelled() => return self.finish(MessageStatus::Cancelled, None, totals),
+                };
+                match compacted {
                     Ok(true) => {
                         if let Ok(mut fresh) = self.build_history(&conn) {
                             let ours = history.split_off(base);
@@ -516,6 +752,7 @@ impl Reply<'_> {
                     Err(e) => warn!("compacting {}'s chat mid-reply failed: {e}", self.agent.name),
                 }
             }
+            round += 1;
         }
 
         // ---- out of rounds: one last call, tools off, for a final answer ----
@@ -543,13 +780,89 @@ impl Reply<'_> {
                 if self.rounds[round].content.trim().is_empty() {
                     return self.finish(
                         MessageStatus::Error,
-                        Some(format!("Used all {max_rounds} tool steps without reaching an answer.")),
+                        Some(format!("Used all {round} tool steps without reaching an answer.")),
                         totals,
                     );
                 }
                 self.finish(MessageStatus::Complete, None, totals)
             }
         }
+    }
+
+    fn max_rounds(&self) -> usize {
+        if self.plan.is_some() {
+            MAX_PLANNED_ROUNDS
+        } else if self.research {
+            MAX_RESEARCH_ROUNDS
+        } else {
+            MAX_ROUNDS
+        }
+    }
+
+    /// The reminder for a reply that is about to end with steps of its plan still open, unless
+    /// it ends for a good reason: it asks the user something, or waits for others' work.
+    fn unfinished(&self, answer: &str) -> Option<String> {
+        let open = tools::plan::open(self.plan.as_deref()?);
+        let waiting = answer.trim_end().ends_with(['?', '\u{37e}'])
+            || self.state.followups.lock().unwrap().values().any(|(_, coordinator, _)| coordinator == self.thread_id)
+            || crate::jobs::running_for(&self.agent.id);
+        (!open.is_empty() && !self.reminded && !self.voice && !waiting).then(|| open_steps_note(&open))
+    }
+
+    /// Whether a call only looks something up: it changes nothing, needs nobody's approval and
+    /// can run next to others.
+    fn only_looks(&self, call: &ToolCall) -> bool {
+        const LOOKUPS: &[&str] = &[
+            "web_search", "web_fetch", "get_time", "list_files", "search_files", "read_file", "search_chats", "about_iris", "use_skill",
+            "list_agents", "check_task", "system_status", "app_updates", "search_apps", "get_settings", "list_models", "list_routines",
+            "list_accounts", "code_status", "code_search", "code_read", "code_diff",
+        ];
+        LOOKUPS.contains(&call.name.as_str())
+            && self.specs().iter().any(|s| s.name == call.name)
+            && self.specialist_for(&call.name).is_none()
+            && self.leak_note(call).is_none()
+            && self.times_repeated(call) < REPEATS_STOPPED
+    }
+
+    /// Runs lookups at the same time and returns their results in the order they were asked
+    /// for. `None` means the reply was cancelled meanwhile.
+    async fn run_together(&mut self, round: usize, calls: &[ToolCall], ctx: &ToolContext, cancel: &CancellationToken) -> Option<Vec<String>> {
+        use futures_util::StreamExt;
+        let first = self.rounds[round].tools.len();
+        for call in calls {
+            self.begin_step(round, call);
+        }
+        self.publish();
+        let what = format!("{} (and {} more)", tools::describe(&calls[0]), calls.len() - 1);
+        self.state.set_activity(self.thread_id, &calls[0].name, &what);
+
+        let (st, me, thread, tainted) = (self.state, self.agent, self.thread_id, self.read_web);
+        let work: Vec<_> = calls
+            .iter()
+            .enumerate()
+            .map(|(i, call)| async move {
+                let started = now_ms();
+                (i, started, execute(st, me, thread, ctx, call, tainted).await)
+            })
+            .collect();
+        let mut running = futures_util::stream::iter(work).buffer_unordered(MAX_TOGETHER);
+        let mut outputs = vec![String::new(); calls.len()];
+        loop {
+            let next = tokio::select! {
+                n = running.next() => n,
+                _ = cancel.cancelled() => {
+                    // `finish` marks the steps still open as stopped.
+                    return None;
+                }
+            };
+            let Some((i, started, outcome)) = next else { return Some(outputs) };
+            outputs[i] = self.settle(round, first + i, &calls[i], outcome, None, ctx, started);
+        }
+    }
+
+    /// How often this exact call was already made with the same result each time.
+    fn times_repeated(&self, call: &ToolCall) -> u32 {
+        self.repeats.get(&repeat_key(call)).map_or(0, |(_, n)| *n)
     }
 
     /// The client for a provider and model, or why it can't be used.
@@ -638,21 +951,18 @@ impl Reply<'_> {
         cancel: &CancellationToken,
     ) -> Option<String> {
         let mut started = now_ms();
-        self.rounds[round].tools.push(ToolStep {
-            id: call.id.clone(),
-            name: call.name.clone(),
-            arguments: call.arguments.clone(),
-            status: ToolStatus::Running,
-            summary: tools::describe(call),
-            output: String::new(),
-            approval_id: None,
-            auto_approved: None,
-            started_at: started,
-            finished_at: None,
-        });
-        let idx = self.rounds[round].tools.len() - 1;
+        let idx = self.begin_step(round, call);
         self.state.set_activity(self.thread_id, &call.name, &tools::describe(call));
 
+        // Going in circles: the same call would only bring the same answer.
+        if self.times_repeated(call) >= REPEATS_STOPPED {
+            let text = format!(
+                "Not run: you have made this exact call {REPEATS_STOPPED} times and got the same result each time. Try something \
+                 different, or tell the user what is in the way and end your reply."
+            );
+            self.end_step(round, idx, ToolStatus::Error, "Stopped going in circles".into(), text.clone(), started);
+            return Some(text);
+        }
         let allowed = self.specs().iter().any(|s| s.name == call.name);
         // A coordinator about to do a specialist's job: suggest handing it over.
         if allowed {
@@ -669,6 +979,7 @@ impl Reply<'_> {
         }
         // Auto mode: a safety check may approve a command instead of the user.
         let mut auto = None;
+        let mut why_ask = None;
         let mode = self.state.auto_mode_for(self.agent);
         if allowed && call.name == "run_command" && mode != crate::api::AutoMode::Off {
             self.state.set_activity(self.thread_id, "reviewing", &tools::describe(call));
@@ -676,9 +987,10 @@ impl Reply<'_> {
                 .ok()
                 .and_then(|v| v["command"].as_str().map(str::to_owned))
                 .unwrap_or_default();
-            let (task, latest) = self.task_and_latest();
+            let (task, before) = requests(&self.state.store.list_messages(self.thread_id).unwrap_or_default());
             // The same command already ran in this reply (agents often rerun one): no new review.
-            let repeat = self.commands.contains(&command);
+            // Except the truly dangerous: the user said yes to one run, not to every one.
+            let repeat = self.commands.contains(&command) && crate::autoapprove::catastrophic(&command).is_none();
             // Careful: a normal review. Full: a lenient one that only stops the catastrophic.
             let review = async {
                 if repeat {
@@ -687,7 +999,7 @@ impl Reply<'_> {
                 let rctx = crate::autoapprove::Context {
                     workspace: &ctx.workspace,
                     task: &task,
-                    latest: &latest,
+                    before: &before,
                     read_web: self.read_web,
                     earlier: &self.commands,
                 };
@@ -706,6 +1018,7 @@ impl Reply<'_> {
                 crate::autoapprove::Verdict::Ask(reason) => {
                     self.set_step(round, idx, |s| s.auto_approved = None);
                     info!("auto mode asks the user: {reason}");
+                    why_ask = Some(reason);
                 }
             }
             self.state.set_activity(self.thread_id, &call.name, &tools::describe(call));
@@ -727,7 +1040,8 @@ impl Reply<'_> {
                 || crate::browser::needs_approval(self.state, &self.agent.id, call, mode).await)
         {
             self.state.set_activity(self.thread_id, "waiting", &tools::describe(call));
-            match self.wait_for_approval(round, idx, call, cancel).await {
+            let why = why_ask.unwrap_or_else(|| self.why_it_asks(call, mode).to_owned());
+            match self.wait_for_approval(round, idx, call, why, cancel).await {
                 Some(true) => {
                     self.state.set_activity(self.thread_id, &call.name, &tools::describe(call));
                     // Time the command itself, not how long it waited for the user.
@@ -768,54 +1082,8 @@ impl Reply<'_> {
             self.pending_images.extend(image);
             outcome
         } else if allowed {
-            // Team and model tools need the whole engine.
-            let (st, me) = (self.state.clone(), self.agent.clone());
-            let tainted = self.read_web;
-            let work = async {
-                if tools::TEAM_FUNCTIONS.contains(&call.name.as_str()) {
-                    crate::team::run(&st, &me, self.thread_id, call, tainted).await
-                } else if tools::ROUTINE_FUNCTIONS.contains(&call.name.as_str()) {
-                    crate::routines::tool(&st, &me, call).await
-                } else if call.name == "list_accounts" {
-                    let list: Vec<String> = crate::vault::load(&st.data_dir)
-                        .iter()
-                        .map(|a| format!("- {} ({})", a.name, a.site))
-                        .collect();
-                    tools::ToolOutcome {
-                        ok: true,
-                        output: if list.is_empty() {
-                            "No saved accounts. The user can add them in Settings → Saved logins.".into()
-                        } else {
-                            format!("Saved accounts (use browser_login on the site's sign-in page):\n{}", list.join("\n"))
-                        },
-                        summary: format!("Checked saved accounts · {}", list.len()),
-                    }
-                } else if tools::BROWSER_FUNCTIONS.contains(&call.name.as_str()) {
-                    crate::browser::run(&st, &me.id, call).await
-                } else if tools::SYSTEM_FUNCTIONS.contains(&call.name.as_str()) {
-                    crate::system::run(call).await
-                } else if call.name == "memory" {
-                    crate::memory::run(&st, &me, call)
-                } else if call.name.starts_with(tools::MCP_PREFIX) {
-                    st.mcp.call(call).await
-                } else if crate::develop::FUNCTIONS.contains(&call.name.as_str()) {
-                    crate::develop::run(&st, &me, self.thread_id, call).await
-                } else if call.name == "search_chats" {
-                    crate::recall::run(&st, call)
-                } else if call.name == "about_iris" {
-                    crate::guide::run(&st, call).await
-                } else if call.name == "use_skill" || call.name == "save_skill" {
-                    crate::skills::run(&st.data_dir, &me.name, call)
-                } else if tools::MODEL_FUNCTIONS.contains(&call.name.as_str()) {
-                    crate::modelctl::run(&st, &me, call).await
-                } else if tools::SETTINGS_FUNCTIONS.contains(&call.name.as_str()) {
-                    crate::settings::run(&st, &me, call).await
-                } else {
-                    tools::run(ctx, call).await
-                }
-            };
             tokio::select! {
-                o = work => o,
+                o = execute(self.state, self.agent, self.thread_id, ctx, call, self.read_web) => o,
                 _ = cancel.cancelled() => {
                     self.end_step(round, idx, ToolStatus::Cancelled, "Stopped".into(), String::new(), started);
                     return None;
@@ -828,12 +1096,61 @@ impl Reply<'_> {
                 summary: format!("Unavailable tool {}", call.name),
             }
         };
+        Some(self.settle(round, idx, call, outcome, auto, ctx, started))
+    }
+
+    /// Adds a step to the round, as running, and returns its place there.
+    fn begin_step(&mut self, round: usize, call: &ToolCall) -> usize {
+        self.rounds[round].tools.push(ToolStep {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            arguments: call.arguments.clone(),
+            status: ToolStatus::Running,
+            summary: tools::describe(call),
+            output: String::new(),
+            approval_id: None,
+            auto_approved: None,
+            started_at: now_ms(),
+            finished_at: None,
+        });
+        self.rounds[round].tools.len() - 1
+    }
+
+    /// Takes in what a tool returned: notes what it means for the rest of the reply, fits it
+    /// to size and ends the step. Returns the text for the model.
+    #[allow(clippy::too_many_arguments)]
+    fn settle(
+        &mut self,
+        round: usize,
+        idx: usize,
+        call: &ToolCall,
+        outcome: tools::ToolOutcome,
+        auto: Option<String>,
+        ctx: &ToolContext,
+        started: i64,
+    ) -> String {
+        if call.name == "update_plan" && outcome.ok {
+            self.plan = tools::plan::parse(&call.arguments).ok();
+        }
         // Connected services' results are outside content too (emails, issues…).
         // (And a finished task from an agent that had read outside content.)
         if crate::outside::taints(&call.name, outcome.ok, &outcome.output) {
             self.read_web = true;
         }
-        let output = tools::truncate(&outcome.output, MAX_TOOL_OUTPUT_CHARS);
+        let mut output = self.fit(&call.name, &outcome.output, &ctx.workspace);
+        // The same call with the same result again and again: say so before it costs more.
+        let (last, times) = self.repeats.entry(repeat_key(call)).or_default();
+        if *last == outcome.output {
+            *times += 1;
+        } else {
+            (*last, *times) = (outcome.output.clone(), 1);
+        }
+        if *times >= REPEATS_NOTED {
+            output.push_str(&format!(
+                "\n\n[Note from I.R.I.S.: you have made this exact call {times} times with the same result. Repeating it won't help: \
+                 try something different, or tell the user what is in the way.]"
+            ));
+        }
         // What the user's own tools returned, kept to spot it leaving in a web address (capped).
         if outcome.ok && crate::outside::is_private_result(&call.name, &call.arguments) && self.private.len() < 400_000 {
             self.private.push('\n');
@@ -844,7 +1161,22 @@ impl Reply<'_> {
         let status = if outcome.ok { ToolStatus::Done } else { ToolStatus::Error };
         let summary = if auto.is_some() { format!("{} · auto-approved", outcome.summary) } else { outcome.summary };
         self.end_step(round, idx, status, summary, output.clone(), started);
-        Some(output)
+        output
+    }
+
+    /// A result cut to what the model should get. The whole of a long one is kept in the
+    /// agent's workspace, if it has a way to look there.
+    fn fit(&self, tool: &str, output: &str, workspace: &std::path::Path) -> String {
+        let max = if matches!(tool, "run_command" | "check_command") { MAX_COMMAND_OUTPUT_CHARS } else { MAX_TOOL_OUTPUT_CHARS };
+        if output.chars().count() <= max {
+            return output.to_owned();
+        }
+        let short = tools::shorten(output, max);
+        let can_look = tools::effective_tools(self.agent).iter().any(|t| t == "files");
+        match can_look.then(|| tools::keep_full(workspace, tool, output)).flatten() {
+            Some(path) => format!("{short}\n\n[The whole output is saved in {path}: use search_files or read_file on it if you need the rest.]"),
+            None => short,
+        }
     }
 
     /// Loads an image file for the model to look at (any folder except the
@@ -910,21 +1242,6 @@ impl Reply<'_> {
         (text, urls)
     }
 
-    /// What this conversation is about: its first user message (for a
-    /// delegated task, the task itself), and the latest one.
-    fn task_and_latest(&self) -> (String, String) {
-        let users: Vec<String> = self
-            .state
-            .store
-            .list_messages(self.thread_id)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|m| m.role == MessageRole::User)
-            .map(|m| m.content)
-            .collect();
-        (users.first().cloned().unwrap_or_default(), users.last().cloned().unwrap_or_default())
-    }
-
     /// Pauses until the user approves or denies the step. `None` if the reply
     /// is stopped first.
     /// Why this call needs the user: it would carry the user's own text (from their files,
@@ -958,7 +1275,39 @@ impl Reply<'_> {
         })
     }
 
-    async fn wait_for_approval(&mut self, round: usize, idx: usize, call: &ToolCall, cancel: &CancellationToken) -> Option<bool> {
+    /// Why a step waits for the user when no safety check looked at it, in simple words.
+    fn why_it_asks(&self, call: &ToolCall, mode: crate::api::AutoMode) -> &'static str {
+        if self.leak_note(call).is_some() {
+            return "It may be sending your private text to a website.";
+        }
+        match call.name.as_str() {
+            "run_command" => "You chose to OK every command of this agent.",
+            "dismiss_agent" => "This deletes the agent and its chats.",
+            "install_app" => "This adds a program to the server.",
+            "uninstall_app" => "This removes a program from the server.",
+            "update_apps" => "This updates programs on the server.",
+            "windows_updates" => "This installs Windows updates.",
+            "power" => "This can turn off or restart the server.",
+            "code_apply" => "This changes I.R.I.S. itself.",
+            "code_install" => "This installs a new version of I.R.I.S.",
+            "browser_login" => "It signs in with one of your saved accounts.",
+            "browser_click" | "browser_type" => "This may send, order or pay for something.",
+            "create_routine" if crate::routines::needs_approval(call, mode) => "This command would run by itself, on a schedule.",
+            "change_setting" if crate::settings::needs_approval(call, mode) => "This changes an important setting.",
+            name if name.starts_with(tools::MCP_PREFIX) => "It could change something in a connected service.",
+            _ if self.read_web => "It read web pages first, so lasting changes need your OK.",
+            _ => "This step always needs your OK.",
+        }
+    }
+
+    async fn wait_for_approval(
+        &mut self,
+        round: usize,
+        idx: usize,
+        call: &ToolCall,
+        reason: String,
+        cancel: &CancellationToken,
+    ) -> Option<bool> {
         let leak = self.leak_note(call);
         let approval = PendingApproval {
             id: new_id(),
@@ -969,6 +1318,7 @@ impl Reply<'_> {
             arguments: call.arguments.clone(),
             summary: tools::describe(call),
             created_at: now_ms(),
+            reason: Some(reason),
             // Code changes show the user the whole diff; a possible leak says so.
             detail: crate::develop::approval_detail(call).await.or(leak),
         };
@@ -1024,15 +1374,18 @@ impl Reply<'_> {
         self.publish();
     }
 
-    /// Saves the rounds so far and tells clients.
+    /// Saves the rounds so far and tells clients (with long outputs shortened: this goes out
+    /// at every step, over a phone's connection too).
     fn publish(&self) {
         if let Err(e) = self.state.store.save_rounds(self.reply_id, &self.rounds) {
             warn!("saving reply progress: {e}");
         }
+        let mut rounds = self.rounds.clone();
+        lighten(&mut rounds);
         self.state.emit(Event::MessageProgress {
             thread_id: self.thread_id.to_owned(),
             message_id: self.reply_id.to_owned(),
-            rounds: self.rounds.clone(),
+            rounds,
         });
     }
 
@@ -1079,8 +1432,12 @@ impl Reply<'_> {
             .filter(|m| m.id != self.reply_id && m.created_at > since)
             .filter(|m| match m.role {
                 MessageRole::User => true,
-                // Failed replies would only confuse the model.
-                MessageRole::Assistant => matches!(m.status, MessageStatus::Complete | MessageStatus::Cancelled),
+                // A failed reply counts for the steps it finished; without any it would only confuse.
+                MessageRole::Assistant => match m.status {
+                    MessageStatus::Complete | MessageStatus::Cancelled => true,
+                    MessageStatus::Error => m.rounds.iter().any(|r| r.tools.iter().any(|t| t.status == ToolStatus::Done)),
+                    MessageStatus::Streaming => false,
+                },
                 MessageRole::System => false,
             })
             .collect();
@@ -1102,9 +1459,9 @@ impl Reply<'_> {
             match m.role {
                 MessageRole::User if !m.attachments.is_empty() => {
                     let (text, images) = self.with_attachments(&m, recent_images.contains(&m.id), recent_files.contains(&m.id));
-                    history.push(ChatMessage::user_with_images(text, images));
+                    history.push(ChatMessage::user_with_images(text + &sent_line(m.created_at), images));
                 }
-                MessageRole::User => history.push(ChatMessage::new(Role::User, m.content)),
+                MessageRole::User => history.push(ChatMessage::new(Role::User, m.content + &sent_line(m.created_at))),
                 MessageRole::Assistant if m.rounds.is_empty() => {
                     if !m.content.is_empty() {
                         let content = if whole { m.content } else { shrink_visuals(&m.content) };
@@ -1112,32 +1469,23 @@ impl Reply<'_> {
                     }
                 }
                 MessageRole::Assistant => {
-                    for round in m.rounds {
-                        // Only steps that finished have a result to send back,
-                        // and every tool call needs one.
-                        let steps: Vec<ToolStep> = round
-                            .tools
-                            .into_iter()
-                            .filter(|s| !matches!(s.status, ToolStatus::Running | ToolStatus::AwaitingApproval))
-                            .collect();
-                        if steps.is_empty() && round.content.is_empty() && round.reasoning.is_empty() {
-                            continue;
-                        }
-                        let calls = steps
-                            .iter()
-                            .map(|s| ToolCall { id: s.id.clone(), name: s.name.clone(), arguments: s.arguments.clone() })
-                            .collect();
-                        let content = if whole { round.content } else { shrink_visuals(&round.content) };
-                        history.push(ChatMessage::assistant(content, round.reasoning, calls));
-                        for s in steps {
-                            // The model already used this; a short version keeps the gist.
-                            let output = if s.output.is_empty() {
-                                format!("({})", s.status.as_str())
-                            } else {
-                                tools::truncate(&s.output, OLD_TOOL_OUTPUT_CHARS)
-                            };
-                            history.push(ChatMessage::tool_result(s.id, output));
-                        }
+                    let mut rounds = m.rounds;
+                    let failed = m.status == MessageStatus::Error;
+                    if failed {
+                        // The text it broke off in is no use; what it had done is.
+                        rounds.retain(|r| !r.tools.is_empty());
+                    }
+                    // The model already used these results; a short version keeps the gist.
+                    history.extend(rounds_as_history(rounds, OLD_TOOL_OUTPUT_CHARS, whole));
+                    if failed {
+                        history.push(ChatMessage::new(
+                            Role::User,
+                            format!(
+                                "[Note from I.R.I.S.] That reply broke off here ({}). The steps above were done: build on them \
+                                 instead of starting over.",
+                                short_error(m.error.as_deref().unwrap_or("unknown error"))
+                            ),
+                        ));
                     }
                 }
                 MessageRole::System => {}
@@ -1147,8 +1495,94 @@ impl Reply<'_> {
     }
 }
 
+/// When a message was sent, as its last line. The model gets the time from here: a clock in
+/// the instructions would change the start of every request, and the provider charges in full
+/// for everything after the first thing that changed.
+fn sent_line(created_at: i64) -> String {
+    use chrono::TimeZone;
+    match chrono::Local.timestamp_millis_opt(created_at).single() {
+        Some(t) => format!("\n\n[Sent {}]", t.format("%A, %d %B %Y, %H:%M")),
+        None => String::new(),
+    }
+}
+
+/// One call, whatever its id.
+fn repeat_key(call: &ToolCall) -> String {
+    format!("{} {}", call.name, call.arguments)
+}
+
+/// Rounds as the provider expects them back: the model's reasoning, text and calls, then each
+/// call's result, at most `max_output` characters of it.
+fn rounds_as_history(rounds: Vec<Round>, max_output: usize, whole: bool) -> Vec<ChatMessage> {
+    let mut history = Vec::with_capacity(rounds.len() * 2);
+    for round in rounds {
+        // Only steps that finished have a result to send back, and every tool call needs one.
+        let steps: Vec<ToolStep> =
+            round.tools.into_iter().filter(|s| !matches!(s.status, ToolStatus::Running | ToolStatus::AwaitingApproval)).collect();
+        if steps.is_empty() && round.content.is_empty() && round.reasoning.is_empty() {
+            continue;
+        }
+        let calls = steps.iter().map(|s| ToolCall { id: s.id.clone(), name: s.name.clone(), arguments: s.arguments.clone() }).collect();
+        let content = if whole { round.content } else { shrink_visuals(&round.content) };
+        history.push(ChatMessage::assistant(content, round.reasoning, calls));
+        for s in steps {
+            let output = if s.output.is_empty() { format!("({})", s.status.as_str()) } else { tools::shorten(&s.output, max_output) };
+            history.push(ChatMessage::tool_result(s.id, output));
+        }
+    }
+    history
+}
+
+/// Runs an allowed (and, where needed, approved) call: finds the part of the engine it
+/// belongs to. The few that change the reply itself are handled in `run_tool`.
+async fn execute(st: &AppState, me: &Agent, thread_id: &str, ctx: &ToolContext, call: &ToolCall, tainted: bool) -> tools::ToolOutcome {
+    let name = call.name.as_str();
+    if tools::TEAM_FUNCTIONS.contains(&name) {
+        crate::team::run(st, me, thread_id, call, tainted).await
+    } else if tools::ROUTINE_FUNCTIONS.contains(&name) {
+        crate::routines::tool(st, me, call).await
+    } else if name == "list_accounts" {
+        let list: Vec<String> = crate::vault::load(&st.data_dir).iter().map(|a| format!("- {} ({})", a.name, a.site)).collect();
+        tools::ToolOutcome {
+            ok: true,
+            output: if list.is_empty() {
+                "No saved accounts. The user can add them in Settings → Saved logins.".into()
+            } else {
+                format!("Saved accounts (use browser_login on the site's sign-in page):\n{}", list.join("\n"))
+            },
+            summary: format!("Checked saved accounts · {}", list.len()),
+        }
+    } else if tools::BROWSER_FUNCTIONS.contains(&name) {
+        crate::browser::run(st, &me.id, call).await
+    } else if tools::SYSTEM_FUNCTIONS.contains(&name) {
+        crate::system::run(call).await
+    } else if name == "memory" {
+        crate::memory::run(st, me, call)
+    } else if name.starts_with(tools::MCP_PREFIX) {
+        st.mcp.call(call).await
+    } else if crate::develop::FUNCTIONS.contains(&name) {
+        crate::develop::run(st, me, thread_id, call).await
+    } else if name == "search_chats" {
+        crate::recall::run(st, call)
+    } else if name == "about_iris" {
+        crate::guide::run(st, call).await
+    } else if name == "use_skill" || name == "save_skill" {
+        crate::skills::run(&st.data_dir, &me.name, call)
+    } else if tools::MODEL_FUNCTIONS.contains(&name) {
+        crate::modelctl::run(st, me, call).await
+    } else if tools::SETTINGS_FUNCTIONS.contains(&name) {
+        crate::settings::run(st, me, call).await
+    } else if crate::jobs::wants_background(call) {
+        crate::jobs::start(st, me, thread_id, &ctx.workspace, call)
+    } else if name == "check_command" {
+        crate::jobs::check(me, call).await
+    } else {
+        tools::run(ctx, call).await
+    }
+}
+
 /// The agent's instructions plus what it needs to know about its situation:
-/// the date, which model it runs on, the user's preferred style and its tools.
+/// which model it runs on, the user's preferred style and its tools.
 /// A visual card's HTML is most of a reply's tokens and the model doesn't need it
 /// again (it can rebuild a card from the facts), so old ones are sent back as a stub.
 fn shrink_visuals(text: &str) -> String {
@@ -1182,8 +1616,8 @@ fn shrink_visuals(text: &str) -> String {
 
 fn system_prompt(state: &AppState, agent: &Agent, thread_id: &str, conn: &Conn, research: bool, voice: bool) -> String {
     // Order matters for cost: providers cache the unchanging start of a
-    // request, so stable text comes first and what changes (memory, summary,
-    // the clock) comes last.
+    // request, so stable text comes first and what changes (memory, summary)
+    // comes last. The time isn't here at all (see `sent_line`).
     let mut prompt = agent.system_prompt.trim().to_owned();
     if !prompt.is_empty() {
         prompt.push_str("\n\n");
@@ -1222,7 +1656,14 @@ fn system_prompt(state: &AppState, agent: &Agent, thread_id: &str, conn: &Conn, 
     if let Some((p, m)) = state.fallback_model() {
         prompt.push_str(&format!(" If that provider fails, replies switch to the fallback {m} ({}).", state.provider_name(&p)));
     }
-    prompt.push_str(" Use tools when they make the answer more accurate; never invent their results.");
+    prompt.push_str(
+        " Use tools when they make the answer more accurate; never invent their results. Ask for lookups that don't \
+         depend on each other in the same step: they run at the same time. When a step fails, find out why before \
+         you try again. For a job of several steps, start with update_plan and keep it current: the user sees it as \
+         a checklist and it gives you more steps. Its last step checks that the result really works; never say \
+         something is done or works unless you saw it. Telling the user is not a step: tick off the last one, then \
+         write your answer.",
+    );
     prompt.push_str(&format!(
         " You are part of I.R.I.S. {}: when the user asks about I.R.I.S. itself (what it or you can do, where a \
          setting is, how to do something in the app, its versions or what's new), look it up with about_iris \
@@ -1289,7 +1730,10 @@ fn system_prompt(state: &AppState, agent: &Agent, thread_id: &str, conn: &Conn, 
         }
     }
     prompt.push_str(mode_instructions(research, voice));
-    prompt.push_str(&format!("\n\nNow: {}.", tools::now_line()));
+    prompt.push_str(
+        "\n\nThe last line of each user message, [Sent …], is when it was sent (the user's local time), added by the app: \
+         the latest one tells you today's date. Never write such a line yourself.",
+    );
     prompt
 }
 
@@ -1311,6 +1755,293 @@ mod tests {
             "prompt_tokens": null, "completion_tokens": null, "context_tokens": null, "created_at": 0
         }))
         .unwrap()
+    }
+
+    // ---- whole replies, against a fake model server ----
+
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A model that answers its requests with `script`, in order, and keeps what it was asked.
+    async fn fake_model(script: Vec<String>) -> (AppState, Arc<Mutex<Vec<serde_json::Value>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
+        let log = asked.clone();
+        tokio::spawn(async move {
+            for answer in script {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let (mut req, mut buf) = (Vec::new(), [0u8; 8192]);
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap();
+                    req.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&req).to_string();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                    let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()));
+                    if n == 0 || body.len() >= len.unwrap_or(0) {
+                        log.lock().unwrap().push(serde_json::from_str(body).unwrap());
+                        break;
+                    }
+                }
+                sock.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        let mut st = crate::compact::tests::state();
+        let provider: crate::config::ProviderConfig = serde_json::from_value(serde_json::json!({
+            "id": "fake", "name": "Fake", "base_url": format!("http://127.0.0.1:{port}/v1"), "default_model": "deepseek-flash", "api_key": "k"
+        }))
+        .unwrap();
+        st.providers = Arc::new(std::sync::RwLock::new(crate::providers::Providers::from_config(&[provider])));
+        (st, asked)
+    }
+
+    fn stream(delta: serde_json::Value, reason: &str) -> String {
+        let (delta, end) = (serde_json::json!({"choices":[{"delta":delta}]}), serde_json::json!({"choices":[{"delta":{},"finish_reason":reason}]}));
+        format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {delta}\n\ndata: {end}\n\ndata: [DONE]\n\n")
+    }
+
+    fn says(text: &str) -> String {
+        stream(serde_json::json!({ "content": text }), "stop")
+    }
+
+    fn calls(list: &[(&str, serde_json::Value)]) -> String {
+        let list: Vec<_> = list
+            .iter()
+            .enumerate()
+            .map(|(i, (name, args))| serde_json::json!({"index": i, "id": format!("{name}{i}"), "function": {"name": name, "arguments": args.to_string()}}))
+            .collect();
+        stream(serde_json::json!({ "reasoning_content": "hmm", "tool_calls": list }), "tool_calls")
+    }
+
+    const BUSY: &str = "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 4\r\nconnection: close\r\n\r\nbusy";
+    /// Half an answer, then the connection closes.
+    const HALF: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Half an\"}}]}\n\n";
+
+    /// An agent with every tool switched on, asked something; its reply is left to the test.
+    fn chat_with(st: &AppState, question: &str) -> (Agent, String) {
+        let agent = st.store.create_agent(serde_json::from_value(serde_json::json!({ "name": "Bee", "tools": ["files", "shell"] })).unwrap()).unwrap();
+        let chat = st.store.chat_thread(&agent.id, "Bee").unwrap().id;
+        st.store.insert_message(&chat, MessageRole::User, question, MessageStatus::Complete, None).unwrap();
+        (agent, chat)
+    }
+
+    async fn finished(st: &AppState, chat: &str) -> Message {
+        for _ in 0..600 {
+            if !st.is_thread_running(chat) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(!st.is_thread_running(chat), "the reply never ended");
+        st.store.list_messages(chat).unwrap().into_iter().rfind(|m| m.role == MessageRole::Assistant).unwrap()
+    }
+
+    async fn answer(st: &AppState, question: &str) -> Message {
+        let (agent, chat) = chat_with(st, question);
+        let cancel = crate::api::claim_thread(st, &chat, &agent.id).unwrap_or_else(|_| panic!("busy"));
+        crate::api::start_reply(st, agent, &chat, cancel).unwrap_or_else(|_| panic!("not started"));
+        finished(st, &chat).await
+    }
+
+    #[test]
+    fn long_steps_are_shortened_for_showing_but_never_what_needs_approval() {
+        let step = |status| ToolStep {
+            id: "1".into(),
+            name: "write_file".into(),
+            arguments: serde_json::json!({ "path": "a.html", "content": "x".repeat(9_000) }).to_string(),
+            status,
+            summary: String::new(),
+            output: "y".repeat(9_000),
+            approval_id: None,
+            auto_approved: None,
+            started_at: 0,
+            finished_at: None,
+        };
+        let mut rounds = [Round { tools: vec![step(ToolStatus::Done), step(ToolStatus::AwaitingApproval)], ..Default::default() }];
+        lighten(&mut rounds);
+        let args = |i: usize| serde_json::from_str::<serde_json::Value>(&rounds[0].tools[i].arguments).unwrap();
+        assert_eq!(args(0)["path"], "a.html");
+        assert!(args(0)["content"].as_str().unwrap().len() < 2_000 && rounds[0].tools[0].output.len() < 2_000);
+        assert_eq!(args(1)["content"].as_str().unwrap().len(), 9_000);
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_stumbles_is_asked_again() {
+        let (st, asked) = fake_model(vec![BUSY.into(), HALF.into(), says("Here you go.")]).await;
+        let m = answer(&st, "hello").await;
+        assert_eq!((m.status, m.content.as_str()), (MessageStatus::Complete, "Here you go."), "{:?}", m.error);
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 3);
+        assert_eq!(asked[0]["messages"], asked[2]["messages"], "the same question each time, without the broken half");
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_final_and_the_next_reply_knows_what_was_done() {
+        let refused = "HTTP/1.1 402 Payment Required\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        let write = calls(&[("write_file", serde_json::json!({"path": "a.txt", "content": "one"}))]);
+        let (st, asked) = fake_model(vec![write, refused.into(), says("Carrying on.")]).await;
+        let (agent, chat) = chat_with(&st, "write it");
+        for _ in 0..2 {
+            let cancel = crate::api::claim_thread(&st, &chat, &agent.id).unwrap_or_else(|_| panic!("busy"));
+            let _ = crate::api::start_reply(&st, agent.clone(), &chat, cancel);
+            finished(&st, &chat).await;
+        }
+        let replies: Vec<Message> = st.store.list_messages(&chat).unwrap().into_iter().filter(|m| m.role == MessageRole::Assistant).collect();
+        assert_eq!((replies[0].status, replies[1].status), (MessageStatus::Error, MessageStatus::Complete), "{:?}", replies[1].error);
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 3, "a refusal isn't tried again");
+        let sent = asked[2]["messages"].to_string();
+        assert!(sent.contains("Saved `a.txt`") && sent.contains("That reply broke off here"), "{sent}");
+    }
+
+    #[tokio::test]
+    async fn lookups_run_together_and_answer_in_order() {
+        let look = calls(&[
+            ("search_files", serde_json::json!({"text": "zzz"})),
+            ("get_time", serde_json::json!({})),
+            ("write_file", serde_json::json!({"path": "b.txt", "content": "two"})),
+            ("read_file", serde_json::json!({"path": "b.txt"})),
+        ]);
+        let (st, asked) = fake_model(vec![look, says("Done.")]).await;
+        let m = answer(&st, "look around").await;
+        assert_eq!(m.status, MessageStatus::Complete, "{:?}", m.error);
+        assert!(m.rounds[0].tools.iter().all(|t| t.status == ToolStatus::Done), "{:?}", m.rounds[0].tools);
+        let asked = asked.lock().unwrap();
+        let results: Vec<(&str, &str)> = asked[1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .map(|m| (m["tool_call_id"].as_str().unwrap(), m["content"].as_str().unwrap()))
+            .collect();
+        assert_eq!(results.iter().map(|r| r.0).collect::<Vec<_>>(), ["search_files0", "get_time1", "write_file2", "read_file3"]);
+        assert_eq!((results[0].1, results[3].1), ("Nothing found.", "two"), "the read waited for the write before it");
+    }
+
+    #[tokio::test]
+    async fn a_plan_left_open_is_brought_up_once() {
+        let plan = |s: &str| calls(&[("update_plan", serde_json::json!({"steps": [{"step": "Build it", "status": "done"}, {"step": "Check it", "status": s}]}))]);
+        let (st, asked) = fake_model(vec![plan("todo"), says("All done!"), says("Couldn't check it.")]).await;
+        let m = answer(&st, "build it").await;
+        assert_eq!(m.status, MessageStatus::Complete, "{:?}", m.error);
+        assert_eq!(m.content, "All done!\n\nCouldn't check it.");
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 3, "reminded once, not forever");
+        let last = asked[2]["messages"].as_array().unwrap().last().unwrap().clone();
+        assert!(last["content"].as_str().unwrap().contains("still has open steps: Check it."), "{last}");
+        drop(asked);
+
+        // A finished plan, or a question to the user, ends the reply as usual.
+        let (st, asked) = fake_model(vec![plan("done"), says("Checked.")]).await;
+        answer(&st, "build it").await;
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        let (st, asked) = fake_model(vec![plan("todo"), says("Which colour do you want?")]).await;
+        answer(&st, "build it").await;
+        assert_eq!(asked.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn going_in_circles_is_stopped() {
+        let read = calls(&[("read_file", serde_json::json!({"path": "missing.txt"}))]);
+        let mut script = vec![read; 6];
+        script.push(says("It isn't there."));
+        let (st, _) = fake_model(script).await;
+        let m = answer(&st, "read it").await;
+        let outputs: Vec<&str> = m.rounds.iter().flat_map(|r| &r.tools).map(|t| t.output.as_str()).collect();
+        assert_eq!(outputs.len(), 6);
+        assert!(!outputs[1].contains("Note from I.R.I.S.") && outputs[2].contains("3 times with the same result"), "{outputs:?}");
+        assert!(outputs[4].contains("missing.txt") && outputs[5].starts_with("Not run"), "{outputs:?}");
+    }
+
+    /// The engine stops in the middle of a reply; the next start finishes that same reply.
+    #[tokio::test]
+    async fn a_reply_goes_on_after_a_restart() {
+        let (st, asked) = fake_model(vec![says("Finished.")]).await;
+        let (agent, chat) = chat_with(&st, "do three things");
+        let step = |id: &str, name: &str, status: &str, output: &str| serde_json::json!({"id": id, "name": name, "arguments": "{\"path\":\"a.txt\"}", "status": status, "output": output});
+        let rounds: Vec<Round> = serde_json::from_value(serde_json::json!([
+            { "reasoning": "first", "tools": [step("c1", "read_file", "done", "the text of a")] },
+            { "reasoning": "then", "content": "Next.", "tools": [step("c2", "write_file", "running", "")] },
+            { "content": "half a sent" }
+        ]))
+        .unwrap();
+        let cut = st.store.insert_message(&chat, MessageRole::Assistant, "", MessageStatus::Streaming, None).unwrap();
+        st.store.save_rounds(&cut.id, &rounds).unwrap();
+
+        assert_eq!(resume_interrupted(&st), (1, 0));
+        assert!(st.is_reply_running(&chat, &cut.id), "its chat is taken at once");
+        let m = finished(&st, &chat).await;
+        assert_eq!((m.id.as_str(), m.status), (cut.id.as_str(), MessageStatus::Complete), "{:?}", m.error);
+        assert_eq!(m.content, "Next.\n\nFinished.");
+        assert_eq!(m.rounds[1].tools[0].status, ToolStatus::Error);
+        let sent = asked.lock().unwrap()[0]["messages"].to_string();
+        assert!(sent.contains("the text of a") && sent.contains("check before you repeat it") && sent.contains("Carry on from where"), "{sent}");
+        assert!(!sent.contains("half a sent"));
+
+        // Not forever, not days later, and not an update of the app itself.
+        let cut = |rounds: serde_json::Value| {
+            let m = st.store.insert_message(&chat, MessageRole::Assistant, "", MessageStatus::Streaming, None).unwrap();
+            st.store.save_rounds(&m.id, &serde_json::from_value::<Vec<Round>>(rounds).unwrap()).unwrap();
+            m.id
+        };
+        let often = cut(serde_json::json!([]));
+        for _ in 0..MAX_RESUMES {
+            st.store.count_resume(&often).unwrap();
+        }
+        let update = cut(serde_json::json!([{ "tools": [step("c3", "code_install", "running", "")] }]));
+        assert_eq!(resume_interrupted(&st), (0, 2));
+        for id in [often, update] {
+            assert_eq!(st.store.get_message(&id).unwrap().unwrap().status, MessageStatus::Error);
+        }
+        let _ = agent;
+    }
+
+    /// A command that was waiting for the user's yes is asked again, not run and not forgotten.
+    #[tokio::test]
+    async fn an_approval_is_asked_again_after_a_restart() {
+        let (st, _) = fake_model(vec![says("You said no.")]).await;
+        let (_, chat) = chat_with(&st, "run it");
+        let cut = st.store.insert_message(&chat, MessageRole::Assistant, "", MessageStatus::Streaming, None).unwrap();
+        let rounds: Vec<Round> = serde_json::from_value(serde_json::json!([
+            { "tools": [{"id": "c1", "name": "run_command", "arguments": "{\"command\":\"echo hi\"}", "status": "awaiting_approval", "approval_id": "gone"}] }
+        ]))
+        .unwrap();
+        st.store.save_rounds(&cut.id, &rounds).unwrap();
+        assert_eq!(resume_interrupted(&st), (1, 0));
+        let mut waiting = None;
+        for _ in 0..200 {
+            waiting = st.approvals.lock().unwrap().values().next().map(|(a, _)| a.id.clone());
+            if waiting.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let (approval, decide) = st.approvals.lock().unwrap().remove(&waiting.expect("asked again")).unwrap();
+        assert!(approval.arguments.contains("echo hi"));
+        decide.send(false).unwrap();
+        let m = finished(&st, &chat).await;
+        assert_eq!((m.status, m.rounds[0].tools.len(), m.rounds[0].tools[0].status), (MessageStatus::Complete, 1, ToolStatus::Denied));
+    }
+
+    #[tokio::test]
+    async fn the_start_of_a_request_stays_the_same_as_the_chat_goes_on() {
+        let (st, asked) = fake_model(vec![says("One."), says("Two.")]).await;
+        let (agent, chat) = chat_with(&st, "first");
+        for next in [Some("second"), None] {
+            let cancel = crate::api::claim_thread(&st, &chat, &agent.id).unwrap_or_else(|_| panic!("busy"));
+            let _ = crate::api::start_reply(&st, agent.clone(), &chat, cancel);
+            finished(&st, &chat).await;
+            if let Some(text) = next {
+                st.store.insert_message(&chat, MessageRole::User, text, MessageStatus::Complete, None).unwrap();
+            }
+        }
+        let asked = asked.lock().unwrap();
+        let (one, two) = (asked[0]["messages"].as_array().unwrap(), asked[1]["messages"].as_array().unwrap());
+        assert_eq!(one[..], two[..one.len()], "what was sent before is sent again unchanged, so the provider's cache applies");
+        assert!(one[1]["content"].as_str().unwrap().starts_with("first\n\n[Sent "));
+        // Minutes pass between messages: no clock in the instructions.
+        assert!(!one[0]["content"].as_str().unwrap().contains(&chrono::Local::now().format("%H:%M").to_string()));
+        assert_eq!(asked[0]["tools"], asked[1]["tools"]);
     }
 
     #[test]
@@ -1342,6 +2073,31 @@ mod tests {
         assert_eq!(mode_instructions(false, false), "");
         // Deep research keeps its own instructions.
         assert_eq!(mode_instructions(true, false), RESEARCH_INSTRUCTIONS);
+    }
+
+    #[test]
+    fn the_safety_check_is_told_the_current_request() {
+        let user = |text: &str| Message { content: text.into(), ..reply("u", "user", &[]) };
+        let answer = || reply("a", "assistant", &[]);
+        let mut chat = vec![user("What's the weather?"), answer()];
+        assert_eq!(requests(&chat), ("What's the weather?".into(), vec![]));
+
+        for text in ["Tell me a joke", "Look at the disk", "Find what fills it", "Yes, delete those"] {
+            chat.extend([user(text), answer()]);
+        }
+        let (now, before) = requests(&chat);
+        assert_eq!(now, "Yes, delete those");
+        assert_eq!(before, ["Tell me a joke", "Look at the disk", "Find what fills it"], "not the first message of the chat");
+
+        // An update from the engine isn't a request: the user's is still the current one.
+        chat.push(user(&format!("{} Bee has finished the task", crate::team::UPDATE_PREFIX)));
+        assert_eq!(requests(&chat).0, "Yes, delete those");
+        // A task from another agent or a routine is.
+        chat.push(user("[Routine: Morning] Check the logs"));
+        assert_eq!(requests(&chat).0, "[Routine: Morning] Check the logs");
+        chat.push(user(""));
+        assert_eq!(requests(&chat).0, "(only files, no text)");
+        assert_eq!(requests(&[]), (String::new(), vec![]));
     }
 
     #[test]

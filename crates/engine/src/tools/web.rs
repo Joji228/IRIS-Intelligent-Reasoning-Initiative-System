@@ -262,6 +262,19 @@ fn text_of(el: ElementRef) -> String {
     el.text().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// How long to wait before asking again, if the answer is one that often passes.
+fn worth_another_try(answer: &Result<reqwest::Response, reqwest::Error>) -> Option<Duration> {
+    match answer {
+        Err(e) => (e.is_connect() && !e.is_timeout()).then_some(Duration::from_secs(1)),
+        Ok(r) if matches!(r.status().as_u16(), 429 | 500 | 502 | 503 | 504) => {
+            let asked = r.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()?.trim().parse::<u64>().ok());
+            // Told to stay away for longer than that: no point in sitting here.
+            asked.is_none_or(|s| s <= 10).then(|| Duration::from_secs(asked.unwrap_or(3).max(1)))
+        }
+        Ok(_) => None,
+    }
+}
+
 pub async fn fetch(ctx: &ToolContext, raw_url: &str) -> ToolOutcome {
     let url = match url::Url::parse(raw_url.trim()) {
         Ok(u) if matches!(u.scheme(), "http" | "https") => u,
@@ -272,7 +285,14 @@ pub async fn fetch(ctx: &ToolContext, raw_url: &str) -> ToolOutcome {
         return ToolOutcome::err(summary, "fetching this computer's own addresses (localhost) is not allowed");
     }
 
-    let resp = match ctx.http.get(url.clone()).header(USER_AGENT, BROWSER_UA).timeout(Duration::from_secs(25)).send().await {
+    let ask = || ctx.http.get(url.clone()).header(USER_AGENT, BROWSER_UA).timeout(Duration::from_secs(25)).send();
+    let mut answer = ask().await;
+    // "Too busy, come back" (or a dropped connection) often passes within seconds.
+    if let Some(wait) = worth_another_try(&answer) {
+        tokio::time::sleep(wait).await;
+        answer = ask().await;
+    }
+    let resp = match answer {
         Ok(r) => r,
         Err(e) => return fetch_via_deepseek(ctx, &url, summary, format!("request failed: {e}")).await,
     };
@@ -280,7 +300,11 @@ pub async fn fetch(ctx: &ToolContext, raw_url: &str) -> ToolOutcome {
     if !status.is_success() {
         // Often a bot wall (403, 429…): DeepSeek's reader may get through.
         let label = format!("{summary} · HTTP {}", status.as_u16());
-        return fetch_via_deepseek(ctx, &url, label, format!("the server answered HTTP {status}")).await;
+        let mut read = fetch_via_deepseek(ctx, &url, label, format!("the server answered HTTP {status}")).await;
+        if !read.ok && matches!(status.as_u16(), 401 | 403 | 429) {
+            read.output.push_str(". The site turns simple readers away: browser_open may still get in, or use another source");
+        }
+        return read;
     }
     let final_url = resp.url().to_string();
     let content_type =

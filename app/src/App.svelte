@@ -2,9 +2,9 @@
   import { WifiOff } from '@lucide/svelte';
   import { onMount } from 'svelte';
   import { app } from './lib/app.svelte';
+  import { layout } from './lib/layout.svelte';
   import AgentCreator from './lib/components/AgentCreator.svelte';
   import AgentEditor from './lib/components/AgentEditor.svelte';
-  import ApprovalPopups from './lib/components/ApprovalPopups.svelte';
   import ChatView from './lib/components/ChatView.svelte';
   import ConnectScreen from './lib/components/ConnectScreen.svelte';
   import LinkSignIn from './lib/components/LinkSignIn.svelte';
@@ -14,7 +14,6 @@
   import SearchPanel from './lib/components/SearchPanel.svelte';
   import ProblemsPanel from './lib/components/ProblemsPanel.svelte';
   import ContextMenu from './lib/components/ContextMenu.svelte';
-  import CreditBadge from './lib/components/CreditBadge.svelte';
   import Toasts from './lib/components/Toasts.svelte';
   import UpdateBanner from './lib/components/UpdateBanner.svelte';
   import CallView from './lib/components/CallView.svelte';
@@ -70,20 +69,15 @@
   <!-- A call going on behind the app: a strip at the top, click to go back -->
   {#if call.active && !call.open}<CallBar />{/if}
   <div class="flex min-h-0 flex-1">
-    <!-- Phones: the rail on the home screen; chats take the whole width -->
-    <div class="h-full {app.view.kind === 'home' ? 'flex' : 'hidden md:flex'}">
-      <Rail />
-    </div>
+    <!-- Phones have no sidebar: Home lists the chats, a chat takes the whole screen -->
+    {#if !layout.narrow}<Rail />{/if}
     <main class="relative min-w-0 flex-1 bg-bg">
       {#if app.view.kind === 'home'}
-        <!-- The credit stays in the top right corner (chats have it in their header) -->
-        <div class="absolute top-3 right-3 z-10 md:top-4 md:right-5"><CreditBadge /></div>
         <Home />
       {:else}
         <ChatView />
       {/if}
     </main>
-    <ApprovalPopups />
   </div>
 {:else if app.conn === 'signin'}
   <LinkSignIn />

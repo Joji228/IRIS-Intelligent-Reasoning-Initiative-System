@@ -198,6 +198,20 @@ pub enum ProviderError {
     Decode(String),
 }
 
+impl ProviderError {
+    /// Whether the same request may well work in a moment: the connection dropped, the
+    /// provider is overloaded or limiting requests. A wrong key, an empty balance or a
+    /// request it can't accept will fail again, so those are reported right away.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Http(e) => !e.is_builder(),
+            Self::Api { status, .. } => matches!(status, 408 | 425 | 429 | 500 | 502 | 503 | 504 | 520..=529),
+            Self::Stream(_) => true,
+            Self::Decode(_) => false,
+        }
+    }
+}
+
 /// Client for any OpenAI-compatible endpoint.
 #[derive(Clone)]
 pub struct OpenAiCompatible {
@@ -389,7 +403,11 @@ impl OpenAiCompatible {
         mut on_delta: impl FnMut(Delta),
     ) -> Result<Completion, ProviderError> {
         let body = self.chat_body(model, messages, opts);
-        let resp = self.request(reqwest::Method::POST, "chat/completions").json(&body).send().await?;
+        let sent = self.request(reqwest::Method::POST, "chat/completions").json(&body).send();
+        // A provider that takes the request and then says nothing at all would hang forever.
+        let resp = tokio::time::timeout(STREAM_IDLE_TIMEOUT, sent)
+            .await
+            .map_err(|_| ProviderError::Stream(format!("no answer for {} seconds", STREAM_IDLE_TIMEOUT.as_secs())))??;
         let stream = check_status(resp).await?.bytes_stream();
         read_events(Box::pin(stream), STREAM_IDLE_TIMEOUT, &mut on_delta).await
     }
@@ -397,7 +415,7 @@ impl OpenAiCompatible {
 
 /// How long a reply may go without a single byte (keep-alive comments count)
 /// before it is given up on.
-const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 /// The longest line accepted from a provider; a stream without line breaks
 /// would otherwise grow the buffer without end.
 const MAX_STREAM_LINE: usize = 4 * 1024 * 1024;
@@ -863,6 +881,20 @@ mod tests {
         assert_eq!(Reasoning::parse("max"), Reasoning::Max);
         assert_eq!(Reasoning::parse(""), Reasoning::Provider);
         assert_eq!(Reasoning::parse("bogus"), Reasoning::Provider);
+    }
+
+    #[test]
+    fn only_passing_troubles_are_worth_another_try() {
+        let api = |status| ProviderError::Api { status, message: String::new() };
+        for status in [429, 500, 502, 503, 504, 529] {
+            assert!(api(status).is_transient(), "{status}");
+        }
+        // Bad request, wrong key, empty balance, unknown model.
+        for status in [400, 401, 402, 403, 404, 422] {
+            assert!(!api(status).is_transient(), "{status}");
+        }
+        assert!(ProviderError::Stream("the connection closed".into()).is_transient());
+        assert!(!ProviderError::Decode("?".into()).is_transient());
     }
 
     #[test]

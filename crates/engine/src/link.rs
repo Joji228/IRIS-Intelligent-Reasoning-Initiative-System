@@ -329,7 +329,7 @@ impl Link {
 
 /// Keeps the engine connected to the relay while the link is enabled.
 pub async fn run_forever(st: AppState) {
-    let mut backoff = 2u64;
+    let mut backoff = FIRST_RETRY;
     loop {
         let cfg = st.link.config.lock().unwrap().clone();
         let key = std::fs::read_to_string(st.data_dir.join("secrets").join("relay.key")).unwrap_or_default();
@@ -337,14 +337,30 @@ pub async fn run_forever(st: AppState) {
             tokio::time::sleep(Duration::from_secs(10)).await;
             continue;
         }
-        match connect_once(&st, &cfg.url, key.trim()).await {
-            Ok(()) => backoff = 2,
-            Err(e) => warn!("I.R.I.S. Link: {e:#}"),
+        let mut connected_at: Option<std::time::Instant> = None;
+        let result = connect_once(&st, &cfg.url, key.trim(), &mut connected_at).await;
+        if let Err(e) = &result {
+            warn!("I.R.I.S. Link: {e:#}");
         }
         set_connected(&st, false);
-        tokio::time::sleep(Duration::from_secs(backoff)).await;
-        backoff = (backoff * 2).min(60);
+        // Closed on purpose (Ok), or it had been working: start over with short waits.
+        let wait = if result.is_ok() { FIRST_RETRY } else { retry_wait(backoff, connected_at.map(|t| t.elapsed())) };
+        tokio::time::sleep(wait).await;
+        backoff = (wait * 2).min(LONGEST_RETRY);
     }
+}
+
+/// The wait before reconnecting, doubled after each try that fails.
+const FIRST_RETRY: Duration = Duration::from_secs(2);
+const LONGEST_RETRY: Duration = Duration::from_secs(60);
+/// A connection that lasted this long was a working one: when it drops (they all do now
+/// and then), the engine is back in seconds. One that keeps dropping sooner is retried
+/// ever more slowly.
+const STEADY: Duration = Duration::from_secs(30);
+
+/// How long to wait after a connection that `lasted` this long (None: it never came up).
+fn retry_wait(backoff: Duration, lasted: Option<Duration>) -> Duration {
+    if lasted.is_some_and(|t| t >= STEADY) { FIRST_RETRY } else { backoff }
 }
 
 fn set_connected(st: &AppState, on: bool) {
@@ -405,7 +421,8 @@ impl Session {
     }
 }
 
-async fn connect_once(st: &AppState, url: &str, key: &str) -> anyhow::Result<()> {
+/// One connection to the relay, until it ends. Sets `connected_at` once it's up.
+async fn connect_once(st: &AppState, url: &str, key: &str, connected_at: &mut Option<std::time::Instant>) -> anyhow::Result<()> {
     let ws_url = format!("{}/link/server", url.trim_end_matches('/').replacen("http", "ws", 1));
     let mut req = ws_url.as_str().into_client_request()?;
     req.headers_mut().insert("X-Iris-Server-Key", key.parse()?);
@@ -414,6 +431,7 @@ async fn connect_once(st: &AppState, url: &str, key: &str) -> anyhow::Result<()>
     let (ws, _) = tokio_tungstenite::connect_async(req).await?;
     info!("I.R.I.S. Link connected to {url}");
     set_connected(st, true);
+    *connected_at = Some(std::time::Instant::now());
     let (mut sink, mut stream) = ws.split();
 
     // Everything to the relay goes through one channel (frames for clients).
@@ -633,7 +651,12 @@ fn forward_events(st: &AppState, reply: impl Fn(Value) + Send + 'static, token: 
                 }
                 event = rx.recv() => match event {
                     Ok(event) => reply(json!({ "t": "ev", "e": event })),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    // The connection was too slow and missed events: tell the client, so it
+                    // fetches what it is showing again (the direct stream does the same).
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                        warn!("I.R.I.S. Link: a client lagged, missed {missed} events");
+                        reply(json!({ "t": "ev", "e": { "type": "lagged", "missed": missed } }));
+                    }
                     Err(_) => break,
                 },
             }
@@ -794,6 +817,56 @@ mod tests {
             tx.send(format!("other-{i}")).unwrap();
         }
         assert!(timeout(Duration::from_millis(150), until_revoked(rx, "mine", || true)).await.is_err(), "still there after a lag");
+    }
+
+    #[tokio::test]
+    async fn a_client_that_missed_events_is_told() {
+        let st = crate::compact::tests::state(); // room for 64 events
+        let token = crate::auth::new_token();
+        let device = st.store.create_device("phone", &crate::auth::hash_token(&token)).unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+        let task = forward_events(&st, move |v| drop(tx.send(v)), token, device.id);
+        // Nothing yields here, so they all pile up before the stream gets to read one.
+        for _ in 0..100 {
+            st.emit(crate::events::Event::ProblemsChanged);
+        }
+        let first = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+        assert_eq!(first["t"], "ev");
+        assert_eq!(first["e"]["type"], "lagged");
+        assert_eq!(first["e"]["missed"], 36);
+        let next = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+        assert_ne!(next["e"]["type"], "lagged", "and the stream goes on");
+        task.abort();
+    }
+
+    #[test]
+    fn a_working_connection_that_drops_is_back_in_seconds() {
+        let slow = Duration::from_secs(60);
+        assert_eq!(retry_wait(slow, Some(Duration::from_secs(90 * 60))), FIRST_RETRY);
+        assert_eq!(retry_wait(slow, Some(Duration::from_secs(3))), slow);
+        assert_eq!(retry_wait(slow, None), slow);
+    }
+
+    /// A relay that lets the engine in and hangs up without a goodbye, over and over.
+    #[tokio::test]
+    async fn connections_that_drop_at_once_are_retried_ever_more_slowly() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let st = crate::compact::tests::state();
+        std::fs::create_dir_all(st.data_dir.join("secrets")).unwrap();
+        std::fs::write(st.data_dir.join("secrets").join("relay.key"), "k").unwrap();
+        *st.link.config.lock().unwrap() = LinkConfig { url, enabled: true };
+        let engine = tokio::spawn(run_forever(st.clone()));
+        let mut at = Vec::new();
+        for _ in 0..3 {
+            let (sock, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept()).await.unwrap().unwrap();
+            drop(tokio_tungstenite::accept_async(sock).await.unwrap());
+            at.push(std::time::Instant::now());
+        }
+        engine.abort();
+        let (first, second) = (at[1] - at[0], at[2] - at[1]);
+        assert!(first >= Duration::from_millis(1900) && second >= Duration::from_millis(3900), "{first:?}, {second:?}");
+        let _ = std::fs::remove_dir_all(&*st.data_dir);
     }
 
     #[test]

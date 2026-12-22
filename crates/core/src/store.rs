@@ -190,6 +190,13 @@ r#"
         input  = COALESCE((SELECT prompt_tokens FROM messages WHERE messages.id = usage.message_id), 0),
         output = COALESCE((SELECT completion_tokens FROM messages WHERE messages.id = usage.message_id), 0),
         model  = COALESCE((SELECT model FROM messages WHERE messages.id = usage.message_id), '');
+"#,
+// v16: what a restart must not lose. `resumes` counts how often a reply was picked up again
+// after one (so a reply that brings the engine down can't do it forever); `engine_state`
+// keeps small things that otherwise live in memory only (queued messages, handed-out tasks).
+r#"
+    ALTER TABLE messages ADD COLUMN resumes INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE engine_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 "#];
 
 pub struct Store {
@@ -485,9 +492,11 @@ impl Store {
         self.get_thread(id)
     }
 
-    /// Saves a compaction: `summary` stands in for messages up to `until`.
+    /// Saves a compaction: `summary` stands in for messages up to `until`. How full the chat was
+    /// no longer holds (or the next message would compact it again): the next reply measures it.
     pub fn set_summary(&self, id: &str, summary: &str, until: i64) -> Result<Option<Thread>> {
         self.with(|c| {
+            c.execute("UPDATE messages SET context_tokens = NULL WHERE thread_id = ?1", [id])?;
             c.execute("UPDATE threads SET summary = ?2, summary_until = ?3 WHERE id = ?1", params![id, summary, until])
         })?;
         self.get_thread(id)
@@ -537,6 +546,28 @@ impl Store {
             ))?;
             let rows = stmt.query_map([thread_id], message_from_row)?.collect::<Result<Vec<_>>>()?;
             Ok(rows)
+        })
+    }
+
+    /// The last `count` messages of a thread (before message `before`, if given), oldest first,
+    /// and how many older ones there are.
+    pub fn latest_messages(&self, thread_id: &str, count: usize, before: Option<&str>) -> Result<(Vec<Message>, usize)> {
+        self.with(|c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {MESSAGE_COLS} FROM messages WHERE thread_id = ?1 AND (?2 IS NULL OR id < ?2) ORDER BY id DESC LIMIT ?3"
+            ))?;
+            let mut rows =
+                stmt.query_map(params![thread_id, before, count as i64], message_from_row)?.collect::<Result<Vec<_>>>()?;
+            rows.reverse();
+            let older = match rows.first() {
+                Some(first) => c.query_row(
+                    "SELECT COUNT(*) FROM messages WHERE thread_id = ?1 AND id < ?2",
+                    params![thread_id, first.id],
+                    |r| r.get::<_, i64>(0),
+                )?,
+                None => 0,
+            };
+            Ok((rows, older as usize))
         })
     }
 
@@ -812,16 +843,50 @@ impl Store {
         })
     }
 
-    /// Replies that were still streaming when the engine stopped can never
-    /// finish; mark them as failed. Returns how many were fixed up.
-    pub fn fail_interrupted_messages(&self) -> Result<usize> {
+    /// Replies that were still being written when the engine stopped, oldest first.
+    pub fn interrupted_messages(&self) -> Result<Vec<Message>> {
+        self.with(|c| {
+            let mut stmt =
+                c.prepare(&format!("SELECT {MESSAGE_COLS} FROM messages WHERE status = 'streaming' ORDER BY id"))?;
+            let rows = stmt.query_map([], message_from_row)?.collect::<Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+    }
+
+    /// Marks an interrupted reply as failed: it won't be continued.
+    pub fn fail_interrupted_message(&self, id: &str) -> Result<bool> {
         self.with(|c| {
             c.execute(
                 "UPDATE messages SET status = 'error', error = 'Interrupted: the engine restarted'
-                 WHERE status = 'streaming'",
-                [],
+                 WHERE id = ?1 AND status = 'streaming'",
+                [id],
             )
         })
+        .map(|n| n > 0)
+    }
+
+    /// Counts one more restart this reply is continued after, and returns how many that makes.
+    pub fn count_resume(&self, id: &str) -> Result<i64> {
+        self.with(|c| {
+            c.execute("UPDATE messages SET resumes = resumes + 1 WHERE id = ?1", [id])?;
+            c.query_row("SELECT resumes FROM messages WHERE id = ?1", [id], |r| r.get(0))
+        })
+    }
+
+    /// Small pieces of engine state that survive a restart.
+    pub fn set_state(&self, key: &str, value: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO engine_state (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )
+        })?;
+        Ok(())
+    }
+
+    pub fn get_state(&self, key: &str) -> Result<Option<String>> {
+        self.with(|c| c.query_row("SELECT value FROM engine_state WHERE key = ?1", [key], |r| r.get(0)).optional())
     }
 
     // ---- devices ----------------------------------------------------------
@@ -1267,13 +1332,46 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_streams_are_failed() {
+    fn interrupted_replies_are_found_counted_and_failed() {
         let s = Store::open_in_memory().unwrap();
         let a = agent(&s);
         let t = s.create_thread(&a.id, "").unwrap();
         let m = s.insert_message(&t.id, MessageRole::Assistant, "", MessageStatus::Streaming, None).unwrap();
-        assert_eq!(s.fail_interrupted_messages().unwrap(), 1);
+        let done = s.insert_message(&t.id, MessageRole::Assistant, "ok", MessageStatus::Complete, None).unwrap();
+        assert_eq!(s.interrupted_messages().unwrap().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [m.id.as_str()]);
+        assert_eq!((s.count_resume(&m.id).unwrap(), s.count_resume(&m.id).unwrap()), (1, 2));
+        assert!(s.fail_interrupted_message(&m.id).unwrap());
         assert_eq!(s.get_message(&m.id).unwrap().unwrap().status, MessageStatus::Error);
+        // A finished reply is never touched.
+        assert!(!s.fail_interrupted_message(&done.id).unwrap());
+        assert!(s.interrupted_messages().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_chat_is_read_in_pages_from_the_newest() {
+        let s = Store::open_in_memory().unwrap();
+        let a = agent(&s);
+        let t = s.create_thread(&a.id, "").unwrap();
+        for n in 1..=5 {
+            s.insert_message(&t.id, MessageRole::User, &n.to_string(), MessageStatus::Complete, None).unwrap();
+        }
+        let texts = |m: &[Message]| m.iter().map(|m| m.content.clone()).collect::<Vec<_>>().join("");
+        let (page, older) = s.latest_messages(&t.id, 2, None).unwrap();
+        assert_eq!((texts(&page).as_str(), older), ("45", 3));
+        let (page, older) = s.latest_messages(&t.id, 2, Some(&page[0].id)).unwrap();
+        assert_eq!((texts(&page).as_str(), older), ("23", 1));
+        let (page, older) = s.latest_messages(&t.id, 2, Some(&page[0].id)).unwrap();
+        assert_eq!((texts(&page).as_str(), older), ("1", 0));
+        assert_eq!(s.latest_messages(&t.id, 2, Some(&page[0].id)).unwrap().0.len(), 0);
+    }
+
+    #[test]
+    fn engine_state_is_kept_and_replaced() {
+        let s = Store::open_in_memory().unwrap();
+        assert_eq!(s.get_state("queues").unwrap(), None);
+        s.set_state("queues", "a").unwrap();
+        s.set_state("queues", "b").unwrap();
+        assert_eq!(s.get_state("queues").unwrap().as_deref(), Some("b"));
     }
 
     #[test]

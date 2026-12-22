@@ -1,23 +1,33 @@
 <script lang="ts">
-  import { Archive, ArrowUp, FileText, LoaderCircle, Mic, Plus, Square, Telescope, X } from '@lucide/svelte';
+  import { tick } from 'svelte';
+  import { Archive, ArrowUp, FileText, LoaderCircle, Mic, Paperclip, Plus, Square, Telescope, X } from '@lucide/svelte';
   import { app } from '../app.svelte';
   import { inWebLink } from '../connection';
+  import { draftFor, putBack } from '../drafts.svelte';
   import { tip } from '../tooltip';
   import { voice } from '../voice.svelte';
 
-  // The message box: one rounded pill (attach, text, research, mic, send).
-  // The model and auto pickers live in the chat header.
+  // The message box: one rounded pill (add, text, mic, send).
+  // Thinking and approvals live in the chat's header.
   let {
+    agentId,
     placeholder,
     running,
     disabled = false,
+    onsend,
   }: {
+    agentId: string;
     placeholder: string;
     running: boolean;
     disabled?: boolean;
+    /** Sends somewhere else than the open chat (Home: to Iris). */
+    onsend?: (text: string, files: File[]) => Promise<boolean | undefined>;
   } = $props();
 
-  let text = $state('');
+  // What's typed and attached belongs to the agent, not to this box (lib/drafts.svelte.ts).
+  // Anything that finishes later holds on to the draft it started with, since the user
+  // may have moved on to another agent by then.
+  const draft = $derived(draftFor(agentId));
   // A long placeholder ("Message Server Sentinel…") would wrap and be cut off in a narrow box:
   // there it becomes just "Message…" (about 8px per character at this size).
   let boxWidth = $state(0);
@@ -25,10 +35,7 @@
   let input: HTMLTextAreaElement;
   // Deep research for the next message: the agent reads many sources and
   // writes a cited report. Matches the engine's chat::RESEARCH_PREFIX.
-  let research = $state(false);
   const RESEARCH_PREFIX = '[Deep research]';
-  // Text that came from the microphone: its reply is read aloud.
-  let dictated = $state(false);
 
   $effect(() => {
     if (app.api && voice.available === null && voice.canRecord) {
@@ -47,11 +54,12 @@
       return;
     }
     if (!app.api) return voice.cancel();
+    const d = draft;
     try {
       const said = await voice.finish(app.api);
       if (said) {
-        text = text.trim() ? `${text.trimEnd()} ${said}` : said;
-        dictated = true;
+        d.text = d.text.trim() ? `${d.text.trimEnd()} ${said}` : said;
+        d.dictated = true;
         queueMicrotask(() => {
           autosize();
           input?.focus();
@@ -61,9 +69,10 @@
       app.error(e);
     }
   }
-  // Files waiting to be sent with the next message.
-  let files = $state<File[]>([]);
   let picker = $state<HTMLInputElement>();
+  // The + menu: attach, or make the next message a deep research.
+  let adding = $state(false);
+  let addMenu = $state<HTMLDivElement>();
   // Through the relay a file grows to about 1.8x its size and the relay drops
   // frames over 32 MB, so files that big would vanish without a word: say so up front.
   const MAX_MB = inWebLink ? 16 : 20;
@@ -74,7 +83,7 @@
   function addFiles(list: FileList | File[] | null) {
     for (const f of Array.from(list ?? [])) {
       if (f.size > MAX_FILE) app.toast(`${f.name} is larger than ${MAX_MB} MB`, 'error');
-      else if (files.length < 10) files.push(f);
+      else if (draft.files.length < 10) draft.files.push(f);
     }
     input?.focus();
   }
@@ -95,14 +104,19 @@
     }
   }
 
-  const previews = $derived(files.map((f) => (f.type.startsWith('image/') ? URL.createObjectURL(f) : null)));
+  let previews = $state.raw<(string | null)[]>([]);
+  $effect(() => {
+    const urls = draft.files.map((f) => (f.type.startsWith('image/') ? URL.createObjectURL(f) : null));
+    previews = urls;
+    return () => urls.forEach((u) => u && URL.revokeObjectURL(u));
+  });
 
   export function focus() {
     input?.focus();
   }
 
   export function fill(value: string) {
-    text = value;
+    draft.text = value;
     queueMicrotask(() => {
       autosize();
       input?.focus();
@@ -115,10 +129,16 @@
     input.style.height = `${Math.min(input.scrollHeight, 240)}px`;
   }
 
+  // The box fits the text of whichever agent is open.
+  $effect(() => {
+    void draft;
+    tick().then(autosize);
+  });
+
   // Slash commands: typed in the box, run by the app instead of being sent.
   const COMMANDS = [{ name: '/compact', hint: 'Summarize older messages now, to free up context', icon: Archive }];
   const suggestions = $derived(
-    text.startsWith('/') && !/\s/.test(text.trim()) ? COMMANDS.filter((c) => c.name.startsWith(text.trim().toLowerCase())) : [],
+    draft.text.startsWith('/') && !/\s/.test(draft.text.trim()) ? COMMANDS.filter((c) => c.name.startsWith(draft.text.trim().toLowerCase())) : [],
   );
   let picked = $state(0);
   $effect(() => {
@@ -126,35 +146,34 @@
   });
 
   function runCommand(name: string) {
-    text = '';
+    draft.text = '';
     queueMicrotask(autosize);
-    const agent = app.currentAgent;
-    if (name === '/compact' && agent) void app.compactChat(agent.id);
+    if (name === '/compact') void app.compactChat(agentId);
   }
 
   async function submit() {
-    const value = text.trim();
-    if ((!value && files.length === 0) || disabled) return;
+    const d = draft;
+    const value = d.text.trim();
+    if ((!value && d.files.length === 0) || disabled) return;
     const command = COMMANDS.find((c) => c.name === value.toLowerCase());
-    if (command && files.length === 0) {
+    if (command && d.files.length === 0) {
       runCommand(command.name);
       return;
     }
-    const sending = files;
-    const deep = research && !!value;
+    const sending = [...d.files];
+    const deep = d.research && !!value;
     if (voice.recording) voice.cancel();
-    voice.autoSpeak = dictated;
-    dictated = false;
-    text = '';
-    files = [];
-    research = false;
+    voice.autoSpeak = d.dictated;
+    d.dictated = false;
+    d.text = '';
+    d.files = [];
+    d.research = false;
     queueMicrotask(autosize);
-    const ok = await app.send(deep ? `${RESEARCH_PREFIX} ${value}` : value, sending);
+    const ok = await (onsend ?? app.send.bind(app))(deep ? `${RESEARCH_PREFIX} ${value}` : value, sending);
     if (!ok) {
       // keep what the user typed and attached if sending failed
-      text = value;
-      files = sending;
-      research = deep;
+      putBack(d, value, sending, deep);
+      tick().then(autosize);
     }
   }
 
@@ -178,9 +197,14 @@
   }
 </script>
 
+<svelte:window
+  onpointerdown={(e) => adding && !addMenu?.contains(e.target as Node) && (adding = false)}
+  onkeydown={(e) => e.key === 'Escape' && (adding = false)}
+/>
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-  class="group relative rounded-[26px] border border-line-strong bg-surface shadow-[0_8px_30px_rgb(0_0_0/0.22)] transition focus-within:border-accent/45"
+  class="group relative rounded-[26px] border border-line-strong bg-surface transition focus-within:border-faint/50"
   {ondrop}
   ondragover={(e) => e.preventDefault()}
 >
@@ -202,9 +226,9 @@
       {/each}
     </div>
   {/if}
-  {#if files.length}
+  {#if draft.files.length}
     <div class="flex flex-wrap gap-2 px-3 pt-3">
-      {#each files as f, i (i)}
+      {#each draft.files as f, i (i)}
         <div class="group/chip relative flex items-center gap-2 rounded-xl border border-line bg-elevated py-1.5 pr-7 pl-1.5 text-[12px]">
           {#if previews[i]}
             <img src={previews[i]} alt="" class="h-9 w-9 rounded-lg object-cover" />
@@ -214,7 +238,7 @@
           <span class="max-w-40 truncate">{f.name}</span>
           <button
             class="absolute top-1 right-1 rounded-md p-0.5 text-faint hover:bg-hover hover:text-text"
-            onclick={() => files.splice(i, 1)}
+            onclick={() => draft.files.splice(i, 1)}
             aria-label="Remove {f.name}"
           >
             <X size={12} />
@@ -235,19 +259,42 @@
         (e.currentTarget as HTMLInputElement).value = '';
       }}
     />
-    <button
-      class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-muted transition hover:bg-hover hover:text-text"
-      onclick={() => picker?.click()}
-      {disabled}
-      use:tip={'Attach photos or files (or paste / drop them)'}
-      data-tip-side="top"
-      aria-label="Attach files"
-    >
-      <Plus size={19} />
-    </button>
+    <div class="relative shrink-0" bind:this={addMenu}>
+      <button
+        class="grid size-9 place-items-center rounded-full transition hover:bg-hover hover:text-text {adding ? 'bg-hover text-text' : 'text-muted'}"
+        onclick={() => (adding = !adding)}
+        {disabled}
+        use:tip={adding ? '' : 'Attach files, deep research'}
+        data-tip-side="top"
+        aria-label="Add"
+        aria-expanded={adding}
+      >
+        <Plus size={19} class="transition-transform {adding ? 'rotate-45' : ''}" />
+      </button>
+      {#if adding}
+        <div class="absolute bottom-full left-0 z-20 mb-2 w-72 rounded-2xl border border-line-strong bg-elevated p-1.5 shadow-[var(--shadow-pop)] animate-pop-in" role="menu">
+          {@render addItem(Paperclip, 'Photos or files', 'You can also paste or drop them', () => picker?.click())}
+          {@render addItem(Telescope, 'Deep research', 'Reads many sources, writes a cited report; slower', () => {
+            draft.research = true;
+            input?.focus();
+          })}
+        </div>
+      {/if}
+    </div>
+    {#if draft.research}
+      <button
+        class="flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-accent-soft px-3 text-[12.5px] font-medium text-accent-hi transition hover:opacity-80"
+        onclick={() => (draft.research = false)}
+        use:tip={'Deep research for the next message · click to turn off'}
+        data-tip-side="top"
+        aria-label="Turn off deep research"
+      >
+        <Telescope size={14} /><span class="max-sm:hidden">Research</span><X size={12} />
+      </button>
+    {/if}
     <textarea
       bind:this={input}
-      bind:value={text}
+      bind:value={draft.text}
       oninput={autosize}
       {onkeydown}
       {onpaste}
@@ -257,23 +304,6 @@
       disabled={disabled}
       class="block max-h-60 min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-[7px] text-[14.5px] leading-[22px] text-text placeholder:text-faint focus:outline-none scroll-thin"
     ></textarea>
-    <button
-      class="flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full transition {research
-        ? 'border border-accent/60 bg-accent-soft px-2.5 text-[12px] font-medium text-accent-hi'
-        : 'w-9 text-muted hover:bg-hover hover:text-text'}"
-      onclick={() => {
-        research = !research;
-        input?.focus();
-      }}
-      {disabled}
-      use:tip={research ? 'Deep research is on for the next message' : 'Deep research: many sources, a cited report (slower, uses more tokens)'}
-      data-tip-side="top"
-      aria-pressed={research}
-      aria-label="Deep research"
-    >
-      <Telescope size={16} />
-      {#if research}<span>Research</span>{/if}
-    </button>
     {#if voice.available && voice.canRecord}
       <button
         class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition {voice.recording
@@ -289,7 +319,7 @@
         {#if voice.transcribing}<LoaderCircle size={16} class="animate-spin" />{:else if voice.recording}<Square size={12} fill="currentColor" />{:else}<Mic size={17} />{/if}
       </button>
     {/if}
-    {#if running && !text.trim() && files.length === 0}
+    {#if running && !draft.text.trim() && draft.files.length === 0}
       <button
         class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-text text-bg transition hover:opacity-85"
         onclick={() => app.stop()}
@@ -301,11 +331,11 @@
       </button>
     {:else}
       <button
-        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition {(text.trim() || files.length) && !disabled
-          ? 'bg-accent text-on-accent hover:bg-accent-hi'
+        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition {(draft.text.trim() || draft.files.length) && !disabled
+          ? 'bg-text text-bg hover:opacity-85'
           : 'bg-hover text-faint'}"
         onclick={submit}
-        disabled={(!text.trim() && files.length === 0) || disabled}
+        disabled={(!draft.text.trim() && draft.files.length === 0) || disabled}
         use:tip={running ? 'Queue: sends when the current reply ends' : 'Send'}
         data-tip-side="top"
         aria-label="Send"
@@ -315,3 +345,17 @@
     {/if}
   </div>
 </div>
+
+{#snippet addItem(Icon: typeof Plus, name: string, hint: string, action: () => void)}
+  <button
+    class="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition hover:bg-hover"
+    role="menuitem"
+    onclick={() => {
+      adding = false;
+      action();
+    }}
+  >
+    <Icon size={16} class="shrink-0 text-muted" />
+    <span class="min-w-0"><span class="block text-[13px]">{name}</span><span class="block text-[11.5px] text-faint">{hint}</span></span>
+  </button>
+{/snippet}

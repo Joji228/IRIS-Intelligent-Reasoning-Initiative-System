@@ -93,7 +93,7 @@ class Call {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser has no microphone access (it needs a secure https page).');
     this.deps = deps;
     // The chat thread the call talks in (it is the agent's one ongoing chat).
-    this.threadId = (await api.chat(agent.id)).thread.id;
+    this.threadId = (await api.chat(agent.id, 1)).thread.id;
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });

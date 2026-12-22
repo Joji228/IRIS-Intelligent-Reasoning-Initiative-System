@@ -4,18 +4,19 @@
   import { splitDetails } from '../details';
   import { app } from '../app.svelte';
   import { voice } from '../voice.svelte';
+  import { formatTokens } from '../format';
+  import { UPDATE_PREFIX, planOf, saidEarlier } from '../steps';
   import { clockTime } from '../time';
   import { tip } from '../tooltip';
   import type { Agent, Message } from '../types';
   import AgentAvatar from './AgentAvatar.svelte';
   import Markdown from './Markdown.svelte';
+  import PlanCard from './PlanCard.svelte';
   import QuestionCard from './QuestionCard.svelte';
   import Thinking from './Thinking.svelte';
   import ToolCard from './ToolCard.svelte';
   import WorkCard from './WorkCard.svelte';
 
-  // Matches the engine's team::UPDATE_PREFIX.
-  const UPDATE_PREFIX = '[I.R.I.S. update]';
   // Matches the engine's design::SETUP_PREFIX: how a summoned orb was set up.
   const SETUP_PREFIX = '[I.R.I.S. setup]';
   // Matches the engine's develop::RELEASE_PREFIX: how an update went.
@@ -25,7 +26,18 @@
   // Matches the engine's chat::VOICE_PREFIX: a turn spoken on a phone call.
   const VOICE_PREFIX = '[Voice call]';
 
-  let { message, agent, isLast }: { message: Message; agent?: Agent; isLast: boolean } = $props();
+  let {
+    message,
+    agent,
+    isLast,
+    grouped = false,
+  }: {
+    message: Message;
+    agent?: Agent;
+    isLast: boolean;
+    /** Right after another reply of this agent: no avatar or name again. */
+    grouped?: boolean;
+  } = $props();
 
   // Matches the engine's team.rs delegation: "[Task from Iris — your team's coordinator]", the
   // task, an optional outside-content note, then "When you are done, reply with …".
@@ -76,9 +88,12 @@
     const next = app.messages.slice(i + 1).find((m) => m.role === 'user' && !m.content.startsWith('[I.R.I.S.') && !m.content.startsWith('[Routine:') && !m.content.startsWith(TASK_PREFIX));
     return next ? next.content : null;
   });
-  const workRounds = $derived(rounds.slice(0, finalIdx));
-  const awaiting = $derived(
-    workRounds.flatMap((r) => r.tools).filter((s) => s.status === 'awaiting_approval' && s.approval_id),
+  // The plan has its own checklist, so its updates aren't listed as steps too.
+  const plan = $derived(planOf(rounds));
+  // Text it already gave as an answer, before the engine had it finish its plan: that stays out too.
+  const said = $derived(saidEarlier(rounds.slice(0, finalIdx)));
+  const workRounds = $derived(
+    rounds.slice(0, finalIdx).filter((r) => !said.includes(r)).map((r) => (r.tools.some((t) => t.name === 'update_plan') ? { ...r, tools: r.tools.filter((t) => t.name !== 'update_plan') } : r)),
   );
   let copied = $state(false);
 
@@ -90,7 +105,7 @@
 
   const usage = $derived(
     message.prompt_tokens != null
-      ? `${message.model ?? ''} · ${message.prompt_tokens} in / ${message.completion_tokens} out`
+      ? `${formatTokens(message.prompt_tokens)} tokens read · ${formatTokens(message.completion_tokens ?? 0)} written`
       : (message.model ?? ''),
   );
 </script>
@@ -105,7 +120,7 @@
 {:else if task}
   <!-- Another agent (usually Iris) handed this agent a task -->
   <div class="flex gap-3 animate-fade-in">
-    {#if taskAgent}<AgentAvatar agent={taskAgent} size={28} />{/if}
+    {#if taskAgent}<AgentAvatar agent={taskAgent} size={28} still />{/if}
     <div class="min-w-0 max-w-[min(42rem,100%)] flex-1">
       <div class="mb-1 flex items-center gap-1.5 text-[12px] text-faint">
         <ClipboardList size={12} class="text-accent-hi" />
@@ -141,12 +156,12 @@
   <div class="flex justify-center animate-fade-in">
     <span class="flex items-center gap-1.5 rounded-full bg-surface px-3 py-1 text-[11.5px] text-faint">
       <CircleCheck size={12} class="text-success" />
-      {message.content.slice(UPDATE_PREFIX.length).split(' has finished')[0].trim()} finished its task · {agent?.name ?? 'the agent'} is reporting back
+      {message.content.slice(UPDATE_PREFIX.length).split(' has finished')[0].trim()} finished its task
     </span>
   </div>
 {:else if message.role === 'user'}
   {#if message.attachments?.length}
-    <div class="-mb-5 flex flex-wrap justify-end gap-2 animate-fade-in">
+    <div class="-mb-2 flex flex-wrap justify-end gap-2 animate-fade-in">
       {#each message.attachments as a (a.id)}
         {#if a.kind === 'image' && app.api}
           {#await app.api.attachmentSrc(message.thread_id, a.id) then src}
@@ -169,8 +184,9 @@
   {#if message.content}
   {@const deep = message.content.startsWith(RESEARCH_PREFIX)}
   {@const call = message.content.startsWith(VOICE_PREFIX)}
-  <!-- The user's own bubble (violet, right), with its time tucked in the corner -->
+  <!-- The user's own bubble (right); its time and Copy show on hover -->
   <div class="group flex items-end justify-end gap-1 animate-fade-in" id="msg-{message.id}">
+    <span class="mb-2 text-[11px] text-faint opacity-0 transition group-hover:opacity-100">{clockTime(message.created_at)}</span>
     <button
       class="mb-0.5 rounded-md p-1.5 text-faint opacity-0 transition group-hover:opacity-100 hover:bg-hover hover:text-text"
       onclick={copy}
@@ -181,24 +197,21 @@
       {#if copied}<Check size={13} />{:else}<Copy size={13} />{/if}
     </button>
     <div
-      class="selectable max-w-[78%] rounded-[20px] rounded-br-md bg-bubble-me px-4 pt-2 pb-1.5 text-[14.5px] leading-relaxed text-on-bubble-me whitespace-pre-wrap shadow-[0_6px_18px_-6px_color-mix(in_srgb,var(--c-bubble-me)_60%,transparent)]"
+      class="selectable max-w-[80%] rounded-[20px] bg-bubble-me px-4 py-2 text-[14.5px] leading-relaxed text-on-bubble-me whitespace-pre-wrap"
     >
-      {#if deep}<span class="mb-1 flex w-fit items-center gap-1 rounded-full bg-white/15 px-2 py-0.5 text-[11px] font-medium"><Telescope size={11} /> Deep research</span>{/if}{#if call}<span class="mb-1 flex w-fit items-center gap-1 rounded-full bg-white/15 px-2 py-0.5 text-[11px] font-medium"><Phone size={11} /> Voice call</span>{/if}{deep ? message.content.slice(RESEARCH_PREFIX.length).trim() : call ? message.content.slice(VOICE_PREFIX.length).trim() : message.content}<span class="msg-time float-right mt-2 ml-3 text-[10.5px] leading-none text-white/65 select-none">{clockTime(message.created_at)}</span>
+      {#if deep}<span class="mb-1 flex w-fit items-center gap-1 rounded-full bg-hover px-2 py-0.5 text-[11px] font-medium"><Telescope size={11} /> Deep research</span>{/if}{#if call}<span class="mb-1 flex w-fit items-center gap-1 rounded-full bg-hover px-2 py-0.5 text-[11px] font-medium"><Phone size={11} /> Voice call</span>{/if}{deep ? message.content.slice(RESEARCH_PREFIX.length).trim() : call ? message.content.slice(VOICE_PREFIX.length).trim() : message.content}
     </div>
   </div>
   {/if}
 {:else if message.role === 'assistant'}
-  <div class="group flex gap-3.5 animate-fade-in" id="msg-{message.id}">
-    <div class="pt-0.5"><AgentAvatar {agent} size={30} working={streaming} /></div>
-    <div class="min-w-0 flex-1">
-      <div class="mb-1 flex items-baseline gap-2">
-        <span class="text-[13px] font-semibold">{agent?.name ?? 'Agent'}</span>
-        <span class="text-[11px] text-faint">{clockTime(message.created_at)}</span>
-      </div>
+  <!-- The agent's reply sits straight on the page; whose chat this is stands in the header -->
+  <div class="group animate-fade-in {grouped ? '-mt-4' : ''}" id="msg-{message.id}">
+    <div class="min-w-0">
 
       {#if compact}
+        {#if plan}<PlanCard {plan} live={streaming} />{/if}
         {#if workRounds.some((r) => r.tools.length)}<WorkCard rounds={workRounds} live={streaming} />{/if}
-        {#each awaiting as step (step.id)}<div class="my-2"><ToolCard {step} /></div>{/each}
+        {#each said as round}{@render replyText(round.content)}{/each}
         {#if finalIdx < rounds.length}
           {#if lastRound.reasoning}
             <Thinking text={lastRound.reasoning} live={streaming && !lastRound.content} />
@@ -232,7 +245,7 @@
       {/if}
 
       {#if idle}
-        <div class="py-1 text-[14px]"><span class="shimmer font-medium">Thinking…</span></div>
+        <div class="flex items-center gap-2.5 py-1 text-[14px]"><AgentAvatar {agent} size={26} working /><span class="shimmer font-medium">{agent ? app.statusLine(agent.id) : 'Thinking…'}</span></div>
       {:else if streaming && lastRound.content && lastRound.tools.length === 0}
         <span class="ml-0.5 inline-block h-4 w-[3px] translate-y-0.5 animate-pulse rounded-full bg-accent-hi"></span>
       {/if}
@@ -288,7 +301,7 @@
               <RotateCcw size={14} />
             </button>
           {/if}
-          {#if usage}<span class="ml-2 text-[11px] text-faint">{usage}</span>{/if}
+          <span class="ml-2 text-[11px] text-faint">{clockTime(message.created_at)}{usage ? ` · ${usage}` : ''}</span>
         </div>
       {/if}
     </div>
@@ -298,28 +311,18 @@
 {#snippet replyText(text: string)}
   <!-- A voice-call reply: what was said aloud, then a divider, then the details only shown here. -->
   {@const parts = splitDetails(text)}
-  {#if parts.spoken}<div class="bubble"><Markdown text={parts.spoken} /></div>{/if}
+  {#if parts.spoken}<div class="reply"><Markdown text={parts.spoken} /></div>{/if}
   {#if parts.details !== null}
     <div class="my-2 flex items-center gap-2 text-[10.5px] tracking-wide text-faint uppercase select-none" aria-label="Details, not read aloud">
       <span class="h-px flex-1 bg-line"></span>Details<span class="h-px flex-1 bg-line"></span>
     </div>
-    {#if parts.details}<div class="bubble"><Markdown text={parts.details} /></div>{/if}
+    {#if parts.details}<div class="reply"><Markdown text={parts.details} /></div>{/if}
   {/if}
 {/snippet}
 
 <style>
-  /* The agent's bubble: hugs short replies, takes the full width for long ones. */
-  .bubble {
-    width: fit-content;
-    max-width: 100%;
+  /* An agent's words sit straight on the page: no box around text that may hold its own boxes (code, tables, cards). */
+  .reply {
     margin: 0.15rem 0;
-    padding: 0.6rem 1rem;
-    border: 1px solid var(--c-bubble-line);
-    border-radius: 20px;
-    border-top-left-radius: 6px;
-    background: var(--c-bubble);
-  }
-  .bubble + .bubble {
-    border-top-left-radius: 20px;
   }
 </style>

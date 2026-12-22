@@ -42,7 +42,8 @@
   import { renderSVG } from 'uqr';
   import { app, type SettingsTab } from '../app.svelte';
   import { modelName, modelVersion } from '../format';
-  import { clockTime, relativeTime } from '../time';
+  import { commandOf, stepTitle } from '../steps';
+  import { clockTime, listTime, relativeTime } from '../time';
   import { tip } from '../tooltip';
   import { type Device, type UpdateStatus, type LinkStatus, type Pairing, type Limits, type Provider, type ResponseStyle, type Routine, type SearchStatus, type Skill, type McpServer, type VaultAccount, type ToolLogEntry } from '../types';
   import AgentAvatar from './AgentAvatar.svelte';
@@ -52,55 +53,52 @@
   import UsageChart from './UsageChart.svelte';
   import Modal from './Modal.svelte';
   import Select from './Select.svelte';
+  import Switch from './Switch.svelte';
   import UsageBar from './UsageBar.svelte';
 
   let { tab: initialTab }: { tab?: SettingsTab } = $props();
   const formatTokensShort = (n: number) => (n >= 1_000_000 ? `${n / 1_000_000}M` : `${Math.round(n / 1000)}k`);
-  let tab = $state<SettingsTab>(untrack(() => initialTab) ?? 'models');
+  // Each page holds one or more related sections; a link may ask for any section.
+  type Page = { id: SettingsTab; label: string; icon: typeof Cpu; sections: SettingsTab[] };
+  const groups: { title: string; pages: Page[] }[] = [
+    {
+      title: 'Assistant',
+      pages: [
+        { id: 'models', label: 'Models & providers', icon: Cpu, sections: ['models', 'providers'] },
+        { id: 'responses', label: 'Personality & memory', icon: MessageSquareText, sections: ['responses'] },
+        { id: 'voice', label: 'Voice & calls', icon: Mic, sections: ['voice'] },
+      ],
+    },
+    {
+      title: 'What agents can do',
+      pages: [
+        { id: 'approvals', label: 'Approvals & activity', icon: ShieldCheck, sections: ['approvals', 'activity'] },
+        { id: 'connections', label: 'Web & services', icon: Plug, sections: ['search', 'connections', 'accounts'] },
+        { id: 'skills', label: 'Skills', icon: BookOpen, sections: ['skills'] },
+        { id: 'routines', label: 'Routines', icon: CalendarClock, sections: ['routines'] },
+      ],
+    },
+    {
+      title: 'App',
+      pages: [
+        { id: 'limits', label: 'Usage & limits', icon: Gauge, sections: ['limits'] },
+        { id: 'remote', label: 'Devices & remote access', icon: Smartphone, sections: ['remote', 'devices'] },
+        { id: 'appearance', label: 'Appearance', icon: Palette, sections: ['appearance'] },
+        { id: 'about', label: 'About & updates', icon: Info, sections: ['about'] },
+      ],
+    },
+  ];
+  const pageOf = (id: SettingsTab) => groups.flatMap((g) => g.pages).find((p) => p.sections.includes(id))!;
+  let page = $state.raw(pageOf(untrack(() => initialTab) ?? 'models'));
+  const shows = (id: SettingsTab) => page.sections.includes(id);
   // Narrow windows (phones) show the grouped list first and one page at a time, like the
   // phone app; opened on a given page, they go straight to it. Wide windows show both.
   let picking = $state(untrack(() => initialTab) == null);
-
-  // The same groups, names and order as the phone's Settings.
-  const groups: { title: string; tabs: { id: SettingsTab; label: string; icon: typeof Cpu }[] }[] = [
-    {
-      title: 'Assistant',
-      tabs: [
-        { id: 'models', label: 'Models', icon: Cpu },
-        { id: 'providers', label: 'AI providers', icon: Server },
-        { id: 'responses', label: 'Personality & memory', icon: MessageSquareText },
-        { id: 'voice', label: 'Voice & calls', icon: Mic },
-        { id: 'search', label: 'Web search', icon: Search },
-      ],
-    },
-    {
-      title: 'Automation',
-      tabs: [
-        { id: 'routines', label: 'Routines', icon: CalendarClock },
-        { id: 'skills', label: 'Skills', icon: BookOpen },
-        { id: 'connections', label: 'Connected services', icon: Plug },
-        { id: 'accounts', label: 'Saved logins', icon: KeyRound },
-      ],
-    },
-    {
-      title: 'Safety & usage',
-      tabs: [
-        { id: 'approvals', label: 'Approvals', icon: ShieldCheck },
-        { id: 'limits', label: 'Usage & limits', icon: Gauge },
-        { id: 'activity', label: 'Activity log', icon: Activity },
-      ],
-    },
-    {
-      title: 'Devices',
-      tabs: [
-        { id: 'devices', label: 'Paired devices', icon: Smartphone },
-        { id: 'remote', label: 'Remote access', icon: Globe },
-        { id: 'appearance', label: 'Appearance', icon: Palette },
-      ],
-    },
-    { title: 'About', tabs: [{ id: 'about', label: 'About & updates', icon: Info }] },
-  ];
-  const tabLabel = $derived(groups.flatMap((g) => g.tabs).find((t) => t.id === tab)?.label ?? '');
+  // Opened on a section further down its page: go there once what's above it has loaded.
+  $effect(() => {
+    const id = untrack(() => initialTab);
+    if (id && untrack(() => page.sections[0]) !== id) setTimeout(() => document.getElementById(`settings-${id}`)?.scrollIntoView({ block: 'start' }), 350);
+  });
 
   // ---- default model -----------------------------------------------------------
 
@@ -109,7 +107,6 @@
   let dmModels = $state<string[]>([]);
   let dmLoading = $state(false);
   let dmError = $state('');
-  let dmSaving = $state(false);
 
   async function loadDefaultModels(provider: string) {
     if (!app.api || !provider) return;
@@ -128,13 +125,15 @@
   }
 
   $effect(() => {
-    if (tab === 'models') void loadDefaultModels(dmProvider);
+    if (shows('models')) void loadDefaultModels(dmProvider);
   });
 
   async function saveDefaultModel() {
-    dmSaving = true;
-    await app.setDefaultModel(dmProvider, dmModel);
-    dmSaving = false;
+    if (dmModel.trim()) await app.setDefaultModel(dmProvider, dmModel.trim());
+  }
+  async function pickProvider() {
+    await loadDefaultModels(dmProvider);
+    if (dmModels.length) await saveDefaultModel();
   }
 
   // ---- fallback model ----------------------------------------------------------
@@ -296,7 +295,7 @@
   }
 
   $effect(() => {
-    if (tab === 'accounts') void loadAccounts();
+    if (shows('accounts')) void loadAccounts();
   });
 
   async function saveAccount() {
@@ -331,7 +330,7 @@
   }
 
   $effect(() => {
-    if (tab === 'skills') void loadSkills();
+    if (shows('skills')) void loadSkills();
   });
 
   async function saveSkill() {
@@ -376,7 +375,7 @@
   }
 
   $effect(() => {
-    if (tab === 'connections') void loadMcp();
+    if (shows('connections')) void loadMcp();
   });
 
   /** `npx -y "@scope/server" --flag` → ["npx", "-y", "@scope/server", "--flag"]. */
@@ -473,7 +472,7 @@
 
   $effect(() => {
     void app.routinesVersion;
-    if (tab === 'routines') void loadRoutines();
+    if (shows('routines')) void loadRoutines();
   });
 
   function newRoutine() {
@@ -545,6 +544,22 @@
 
   const searchName = (id: SearchStatus['active']) => ({ deepseek: 'DeepSeek', tavily: 'Tavily', duckduckgo: 'DuckDuckGo' })[id];
 
+  const searchEngines: { value: SearchStatus['provider']; label: string }[] = [
+    { value: 'auto', label: 'Automatic' },
+    { value: 'duckduckgo', label: 'DuckDuckGo' },
+    { value: 'tavily', label: 'Tavily' },
+    { value: 'deepseek', label: 'DeepSeek' },
+  ];
+  const searchHints = $derived<Record<SearchStatus['provider'], string>>({
+    auto: 'Tavily when a key is saved, otherwise DuckDuckGo.',
+    duckduckgo: 'Free, no key. Works, but can rate-limit busy agents.',
+    tavily: 'Built for AI agents. Free plan: 1,000 searches a month, no card.',
+    deepseek:
+      search?.has_deepseek_key === false
+        ? 'Needs a DeepSeek provider with a key (Models & providers).'
+        : 'DeepSeek’s own search, with your DeepSeek key: about $0.75 per 1,000 searches from your balance. It also reads pages other readers can’t open.',
+  });
+
   async function loadSearch() {
     if (!app.api) return;
     search = await app.api.search().catch(() => null);
@@ -568,6 +583,7 @@
   // ---- activity ----------------------------------------------------------------
 
   let audit = $state<ToolLogEntry[]>([]);
+  let auditShown = $state(40);
   let loadingAudit = $state(false);
 
   async function loadAudit() {
@@ -802,31 +818,31 @@
   });
 
   $effect(() => {
-    if (tab === 'devices') {
+    if (shows('devices')) {
       void app.devicesVersion;
       void loadDevices();
     }
-    if (tab === 'remote') void loadLink();
-    if (tab === 'models') {
+    if (shows('remote')) void loadLink();
+    if (shows('models')) {
       void loadFallback();
       void app.loadCompaction();
     }
-    if (tab === 'approvals') void loadAutoDefault();
-    if (tab === 'responses') {
+    if (shows('approvals')) void loadAutoDefault();
+    if (shows('responses')) {
       void loadStyle();
       void loadUserMemory();
     }
-    if (tab === 'search') void loadSearch();
-    if (tab === 'limits') void loadLimits();
-    if (tab === 'activity') void loadAudit();
+    if (shows('search')) void loadSearch();
+    if (shows('limits')) void loadLimits();
+    if (shows('activity')) void loadAudit();
   });
 </script>
 
 {#snippet whatsNew(rel: NonNullable<UpdateStatus['latest']>, sub: string)}
   <!-- What's new: the release notes rendered, under our own heading -->
-  <div class="overflow-hidden rounded-2xl border border-accent/30 bg-accent-soft/30">
-    <div class="flex items-center gap-2.5 border-b border-accent/20 px-4 py-3">
-      <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-hi"><Sparkles size={16} /></span>
+  <div class="overflow-hidden rounded-2xl border border-line-strong bg-surface">
+    <div class="flex items-center gap-2.5 border-b border-line px-4 py-3">
+      <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-hover text-muted"><Sparkles size={16} /></span>
       <div class="min-w-0 flex-1">
         <div class="text-[14px] font-semibold">What's new in {rel.version}</div>
         <div class="text-[12px] text-faint">
@@ -843,106 +859,82 @@
   </div>
 {/snippet}
 
-<Modal title="Settings" onclose={() => (app.modal = null)} width={820}>
+<Modal title="Settings" onclose={() => (app.modal = null)} width={980}>
   <!-- A fixed height, so the window doesn't jump when switching tabs -->
-  <div class="flex h-full flex-col md:h-[min(620px,calc(100vh-9rem))] md:flex-row">
-    <nav class="min-h-0 flex-1 overflow-y-auto p-3 scroll-thin md:block md:w-56 md:flex-none md:border-r md:border-line {picking ? '' : 'max-md:hidden'}">
+  <div class="flex h-full flex-col md:h-[min(720px,calc(100vh-7rem))] md:flex-row">
+    <nav class="min-h-0 flex-1 overflow-y-auto p-3 scroll-thin md:block md:w-60 md:flex-none md:border-r md:border-line {picking ? '' : 'max-md:hidden'}">
       {#each groups as g, gi (g.title)}
-        <div class="px-3 pb-1 text-[10.5px] font-semibold tracking-[0.08em] text-faint uppercase {gi ? 'pt-4' : 'pt-0.5'}">{g.title}</div>
-        {#each g.tabs as t (t.id)}
+        <div class="px-3 pb-1 text-[11.5px] text-faint {gi ? 'pt-4' : 'pt-1'}">{g.title}</div>
+        {#each g.pages as p (p.id)}
           <!-- The current page is only marked on wide windows; on narrow ones this is a plain list -->
           <button
-            class="settings-tab group relative mb-0.5 flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] whitespace-nowrap max-md:py-2.5 max-md:text-[14px] {tab === t.id
-              ? 'text-muted md:bg-elevated md:font-medium md:text-text'
-              : 'text-muted hover:bg-hover hover:text-text'}"
-            aria-current={tab === t.id ? 'page' : undefined}
+            class="settings-tab flex w-full items-center gap-2.5 rounded-lg px-3 py-[7px] text-[13px] whitespace-nowrap max-md:py-2.5 max-md:text-[14.5px] {page === p
+              ? 'text-muted md:bg-hover md:text-text'
+              : 'text-muted hover:bg-hover/60 hover:text-text'}"
+            aria-current={page === p ? 'page' : undefined}
             onclick={() => {
-              tab = t.id;
+              page = p;
               picking = false;
             }}
           >
-            {#if tab === t.id}<span class="settings-tab-bar max-md:hidden"></span>{/if}
-            <t.icon size={15} class="transition-transform duration-200 group-hover:scale-110 {tab === t.id ? 'md:text-accent-hi' : ''}" />
-            <span class="flex-1 text-left">{t.label}</span>
+            <p.icon size={16} class="text-faint {page === p ? 'md:text-text' : ''}" />
+            <span class="flex-1 text-left">{p.label}</span>
             <ChevronRight size={15} class="text-faint md:hidden" />
           </button>
         {/each}
       {/each}
     </nav>
 
-    <div class="min-w-0 flex-1 overflow-y-auto p-4 scroll-thin md:p-6 {picking ? 'max-md:hidden' : ''}">
+    <div class="min-w-0 flex-1 overflow-y-auto p-4 scroll-thin md:px-8 md:py-6 {picking ? 'max-md:hidden' : ''}">
       <button class="-mt-1 mb-3 flex items-center gap-1 text-[13px] text-muted hover:text-text md:hidden" onclick={() => (picking = true)}>
-        <ChevronLeft size={16} /> All settings <span class="text-faint">· {tabLabel}</span>
+        <ChevronLeft size={16} /> All settings
       </button>
-      {#key tab}<div class="settings-pane">
+      {#key page}<div class="settings-pane mx-auto max-w-2xl">
+      {#each page.sections as tab, si (tab)}
+      <section id="settings-{tab}" class={si ? 'mt-9 scroll-mt-6 border-t border-line pt-7' : ''}>
       {#if tab === 'models'}
-          <!-- Default model: one choice for every agent -->
-          <div class="mb-7 rounded-xl border border-accent/30 bg-accent-soft/40 p-4">
-            <div class="text-[14px] font-semibold">Default model</div>
-            <p class="mb-3 text-[12.5px] text-faint">Every agent uses this model unless you give it its own (in the agent's settings).</p>
+          <!-- Default model: one choice for every agent; it takes effect as soon as it's picked -->
+          <div>
+            <h3 class="text-[15px] font-semibold">Default model</h3>
+            <p class="mb-3 text-[12.5px] text-faint">Used by every agent that has no model of its own.</p>
             <div class="flex flex-wrap items-end gap-2">
               {#if app.chatProviders.length > 1}
-                <div class="w-full shrink-0 sm:w-40">
-                  <label class="label" for="dm-provider">Provider</label>
-                  <Select
-                    id="dm-provider"
-                    bind:value={dmProvider}
-                    options={app.chatProviders.map((p) => ({ value: p.id, label: p.name }))}
-                    onchange={() => loadDefaultModels(dmProvider)}
-                  />
+                <div class="w-full shrink-0 sm:w-44">
+                  <Select label="Provider" bind:value={dmProvider} options={app.chatProviders.map((p) => ({ value: p.id, label: p.name }))} onchange={pickProvider} />
                 </div>
               {/if}
               <div class="min-w-0 flex-1 basis-52">
-                <label class="label" for="dm-model">Model</label>
                 {#if dmModels.length}
-                  <Select id="dm-model" class="text-[13px]" bind:value={dmModel} options={dmModels.map((m) => ({ value: m, label: modelName(m) }))} />
+                  <Select label="Model" class="text-[13px]" bind:value={dmModel} options={dmModels.map((m) => ({ value: m, label: modelName(m) }))} onchange={saveDefaultModel} />
                 {:else}
-                  <input id="dm-model" class="input font-mono text-[13px]" bind:value={dmModel} placeholder="model id" />
+                  <input class="input font-mono text-[13px]" bind:value={dmModel} placeholder="model id" aria-label="Model" onchange={saveDefaultModel} />
                 {/if}
               </div>
-              <button
-                class="btn-primary shrink-0 py-2.5!"
-                onclick={saveDefaultModel}
-                disabled={dmSaving || !dmModel.trim() ||
-                  (dmModel === app.defaultModel?.model && dmProvider === app.defaultModel?.provider)}
-              >
-                {#if dmSaving || dmLoading}<LoaderCircle size={14} class="animate-spin" />{/if} Use for all agents
-              </button>
             </div>
-            {#if dmError}
-              <p class="hint text-warn!">{dmError}</p>
-            {:else if app.defaultModel}
-              <p class="hint">Now: <b class="text-text">{modelVersion(app.defaultModel.model) ?? app.modelLabel()}</b>{dmModels.length ? ` · ${dmModels.length} models available` : ''}</p>
-            {/if}
+            {#if dmError}<p class="hint text-warn!">{dmError}</p>{/if}
 
             <!-- Reasoning effort: how hard every agent thinks unless it has its own level -->
-            <div class="mt-4 border-t border-accent/20 pt-4">
-              <div class="label">Thinking effort</div>
-              <div class="max-w-md"><EffortSlider value={app.reasoningDefault} onchange={(v) => app.setReasoningDefault(v)} /></div>
+            <div class="mt-6">
+              <h3 class="mb-2 text-[13.5px] font-medium">Thinking effort</h3>
+              <div><EffortSlider value={app.reasoningDefault} model={app.defaultModel?.model} onchange={(v) => app.setReasoningDefault(v)} /></div>
               <p class="hint mt-2">
-                How hard all agents think, including Iris. Agents can change their own level from the chat box. Higher
-                levels answer more carefully but are slower and use more tokens.
+                Higher levels answer more carefully, but are slower and use more tokens.
               </p>
             </div>
           </div>
 
           <!-- When chats compact: Iris and the other agents each have their own point -->
-          <div class="mb-7 rounded-xl border border-line bg-surface/60 p-4">
-            <div class="text-[14px] font-semibold">Chat length before compacting</div>
+          <div class="mt-8">
+            <h3 class="text-[13.5px] font-medium">Chat length before compacting</h3>
             <p class="mb-3.5 text-[12.5px] text-faint">
-              When a chat gets this long, older messages become a summary (nothing is deleted, and agents can still
-              search them). Every step an agent takes sends the whole chat again, so a longer chat costs more per step
-              and is slower. The model can hold up to {app.defaultModel?.context_window ? formatTokensShort(app.defaultModel.context_window) : '1M'}.
+              Past this, older messages become a summary. Nothing is deleted. Longer chats cost more per step and are slower.
             </p>
             {#if app.compaction}
               {@const c = app.compaction}
-              {#each [['main', 'Iris', 'She coordinates and you talk to her most.'], ['other', 'Other agents', 'Specialists, usually on shorter tasks.']] as [key, who, why] (key)}
+              {#each [['main', 'Iris'], ['other', 'Other agents']] as [key, who] (key)}
                 {@const value = key === 'main' ? c.main : c.other}
                 <div class="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 last:mb-0">
-                  <div class="min-w-36 flex-1">
-                    <div class="text-[13px] font-medium">{who}</div>
-                    <div class="text-[11.5px] text-faint">{why}</div>
-                  </div>
+                  <div class="min-w-28 flex-1 text-[13px] text-muted">{who}</div>
                   <div class="segmented" role="radiogroup" aria-label="{who}: compact at">
                     {#each c.steps as step (step)}
                       <button
@@ -962,23 +954,15 @@
           </div>
 
           <!-- Fallback: retried here when the main provider fails -->
-          <div class="mb-7 rounded-xl border border-line bg-surface/60 p-4">
-            <div class="flex items-start gap-3">
+          <div class="mt-8">
+            <div class="flex items-center gap-3">
               <div class="min-w-0 flex-1">
-                <div class="text-[14px] font-semibold">Fallback model</div>
+                <h3 class="text-[13.5px] font-medium">Fallback model</h3>
                 <p class="text-[12.5px] text-faint">
                   If the main provider fails (down, out of credit, rate limited), the reply is retried on this one.
                 </p>
               </div>
-              <button
-                class="mt-1 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition {fbEnabled ? 'bg-accent' : 'bg-line-strong'}"
-                onclick={toggleFallback}
-                role="switch"
-                aria-checked={fbEnabled}
-                aria-label="Use a fallback model"
-              >
-                <span class="h-4 w-4 rounded-full bg-white transition {fbEnabled ? 'translate-x-4' : ''}"></span>
-              </button>
+              <Switch on={fbEnabled} label="Use a fallback model" onclick={toggleFallback} />
             </div>
             {#if fbEnabled}
               <div class="mt-3 flex flex-wrap items-end gap-2">
@@ -1007,7 +991,7 @@
                 </button>
               </div>
               {#if fbProvider === app.defaultModel?.provider}
-                <p class="hint text-warn!">Same provider as the default model: this only helps if that one model fails. Add another provider (Settings → AI providers) for real backup.</p>
+                <p class="hint text-warn!">Same provider as the default model: this only helps if that one model fails. Add another provider (Settings → Models &amp; providers) for real backup.</p>
               {:else if fbSaved?.enabled && !fbDirty}
                 <p class="hint">On: <b class="text-text">{fbSaved.model}</b> ({app.providers.find((p) => p.id === fbSaved?.provider)?.name ?? fbSaved.provider})</p>
               {/if}
@@ -1119,12 +1103,12 @@
         <p class="mb-5 text-[12.5px] text-faint">
           How Iris and your agents talk to you. Agents reporting back to Iris keep it plain.
         </p>
-        <div class="grid max-w-2xl grid-cols-2 gap-2.5">
+        <div class="grid grid-cols-2 gap-2.5">
           {#each styles as st (st.id)}
             {@const on = style.preset === st.id}
             <button
               class="flex items-start gap-3 choice rounded-xl border px-3.5 py-3 text-left {on
-                ? 'border-accent/60 bg-accent-soft'
+                ? 'border-accent bg-accent-soft'
                 : 'border-line-strong hover:bg-hover'}"
               onclick={() => (style.preset = st.id)}
               role="radio"
@@ -1138,7 +1122,7 @@
             </button>
           {/each}
         </div>
-        <div class="mt-5 max-w-2xl">
+        <div class="mt-5">
           <label class="label" for="style-custom">Anything else they should know?</label>
           <textarea
             id="style-custom"
@@ -1148,7 +1132,7 @@
             placeholder="For example: call me Sam · I live in Lisbon, use °C and euros · answer in Portuguese when I write in Portuguese"
           ></textarea>
         </div>
-        <div class="mt-4 flex max-w-2xl justify-end">
+        <div class="mt-4 flex justify-end">
           <button
             class="btn-primary"
             onclick={saveStyle}
@@ -1164,12 +1148,12 @@
           remembering; you can edit it here. {userMemory.trim().length} / {userLimit} characters.
         </p>
         <textarea
-          class="input min-h-32 max-w-2xl resize-y font-mono text-[12.5px] leading-relaxed"
+          class="input min-h-32 resize-y font-mono text-[12.5px] leading-relaxed"
           maxlength={userLimit}
           bind:value={userMemory}
           placeholder="- Lives in Lisbon, Portugal; prefers °C and euros"
         ></textarea>
-        <div class="mt-3 flex max-w-2xl justify-end">
+        <div class="mt-3 flex justify-end">
           <button class="btn-primary" use:busy={saveUserMemory} disabled={userMemory.trim() === savedUserMemory.trim()}>
             Save
           </button>
@@ -1179,9 +1163,7 @@
           <div>
             <h3 class="text-[15px] font-semibold">Skills</h3>
             <p class="text-[12.5px] text-faint">
-              How-tos the team saves after working something out, and loads the next time a similar task comes up.
-              Shared by every agent. Stored as <code>skills/&lt;name&gt;/SKILL.md</code> on the server, so you can also
-              copy skills in from elsewhere.
+              How-tos the team saves after working something out, and uses the next time a similar task comes up.
             </p>
           </div>
           <button class="btn-outline shrink-0 whitespace-nowrap" onclick={() => (skEdit = { original: null, name: '', description: '', body: '' })}>
@@ -1189,7 +1171,7 @@
           </button>
         </div>
         {#if skEdit}
-          <div class="mb-5 space-y-3 rounded-xl border border-accent/30 bg-accent-soft/30 p-4">
+          <div class="mb-5 space-y-3 rounded-xl border border-line-strong bg-surface p-4">
             <div class="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
               <div>
                 <label class="label" for="sk-name">Name</label>
@@ -1214,7 +1196,7 @@
           {#each skills as s (s.name)}
             <div class="rounded-xl border border-line bg-surface">
               <div class="flex items-center gap-3 px-3.5 py-3">
-                <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent-hi"><BookOpen size={15} /></span>
+                <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-hover text-muted"><BookOpen size={15} /></span>
                 <button class="min-w-0 flex-1 text-left" onclick={() => (skOpen = skOpen === s.name ? null : s.name)} aria-expanded={skOpen === s.name}>
                   <div class="font-mono text-[13px] font-medium">{s.name}</div>
                   <div class="truncate text-[11.5px] text-faint">{s.description || 'no description'}</div>
@@ -1243,9 +1225,8 @@
           <div>
             <h3 class="text-[15px] font-semibold">Connected services</h3>
             <p class="text-[12.5px] text-faint">
-              Services agents can use through MCP servers: GitHub, Gmail, a database, your notes… Iris can use them;
-              other agents need the Connections switch. Tools that change things ask you first unless you trust them.
-              Tokens stay on the server (<code>secrets/mcp.json</code>) and are never shown to agents.
+              GitHub, Gmail, a database, your notes… through MCP servers. Tools that change things ask you first unless
+              you trust them. Tokens stay on the server; agents never see them.
             </p>
           </div>
           <div class="flex shrink-0 gap-2">
@@ -1261,7 +1242,7 @@
           </div>
         </div>
         {#if mcpForm}
-          <div class="mb-5 space-y-3 rounded-xl border border-accent/30 bg-accent-soft/30 p-4">
+          <div class="mb-5 space-y-3 rounded-xl border border-line-strong bg-surface p-4">
             <div class="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
               <div>
                 <label class="label" for="mcp-name">Name</label>
@@ -1272,7 +1253,7 @@
                 <div class="grid grid-cols-2 gap-2">
                   {#each [{ id: 'command', label: 'Program' }, { id: 'url', label: 'Web address' }] as const as k (k.id)}
                     <button
-                      class="rounded-lg border px-3 py-2 text-[12.5px] transition {mcpForm.kind === k.id ? 'border-accent/60 bg-accent-soft' : 'border-line-strong hover:bg-hover'}"
+                      class="rounded-lg border px-3 py-2 text-[12.5px] transition {mcpForm.kind === k.id ? 'border-accent bg-accent-soft' : 'border-line-strong hover:bg-hover'}"
                       onclick={() => mcpForm && (mcpForm.kind = k.id)}>{k.label}</button
                     >
                   {/each}
@@ -1322,7 +1303,7 @@
           {#each mcpServers as s (s.name)}
             <div class="rounded-xl border border-line bg-surface px-3.5 py-3 {s.enabled ? '' : 'opacity-60'}">
               <div class="flex items-center gap-3">
-                <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent-hi"><Plug size={15} /></span>
+                <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-hover text-muted"><Plug size={15} /></span>
                 <div class="min-w-0 flex-1">
                   <div class="flex items-center gap-2 text-[13.5px] font-medium">
                     {s.name}
@@ -1330,16 +1311,7 @@
                   </div>
                   <div class="truncate font-mono text-[11.5px] text-faint">{s.transport === 'stdio' ? [s.command, ...s.args].join(' ') : s.url}</div>
                 </div>
-                <button
-                  class="flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition {s.enabled ? 'bg-accent' : 'bg-line-strong'}"
-                  onclick={() => setMcpEnabled(s, !s.enabled)}
-                  disabled={mcpBusy}
-                  role="switch"
-                  aria-checked={s.enabled}
-                  aria-label="On"
-                >
-                  <span class="h-4 w-4 rounded-full bg-white transition {s.enabled ? 'translate-x-4' : ''}"></span>
-                </button>
+                <Switch on={s.enabled} label="On" onclick={() => setMcpEnabled(s, !s.enabled)} disabled={mcpBusy} />
                 <button class="btn-ghost px-2!" onclick={() => editMcp(s)} aria-label="Edit"><Pencil size={14} /></button>
                 {#if mcpDelete === s.name}
                   <button class="btn-danger" onclick={() => app.api?.deleteMcp(s.name).then(loadMcp).catch((e) => app.error(e)).finally(() => (mcpDelete = null))}>Remove</button>
@@ -1383,7 +1355,7 @@
           </button>
         </div>
         {#if acEdit}
-          <div class="mb-5 space-y-3 rounded-xl border border-accent/30 bg-accent-soft/30 p-4">
+          <div class="mb-5 space-y-3 rounded-xl border border-line-strong bg-surface p-4">
             <div class="grid grid-cols-2 gap-3">
               <div>
                 <label class="label" for="ac-name">Name</label>
@@ -1419,7 +1391,7 @@
         <div class="space-y-2">
           {#each accounts as a (a.id)}
             <div class="flex items-center gap-3 rounded-xl border border-line bg-surface px-3.5 py-3">
-              <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent-hi"><KeyRound size={15} /></span>
+              <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-hover text-muted"><KeyRound size={15} /></span>
               <div class="min-w-0 flex-1">
                 <div class="text-[13.5px] font-medium">{a.name}</div>
                 <div class="truncate text-[11.5px] text-faint">{a.site} · {a.username || 'no username'} · {a.has_password ? 'password saved' : 'no password'}</div>
@@ -1455,7 +1427,7 @@
         </div>
 
         {#if rtForm}
-          <div class="mb-6 space-y-4 rounded-2xl border border-accent/30 bg-accent-soft/25 p-5">
+          <div class="mb-6 space-y-4 rounded-2xl border border-line-strong bg-surface p-5">
             <div class="text-[13.5px] font-semibold">{rtForm.id ? 'Edit routine' : 'New routine'}</div>
             <div class="grid grid-cols-2 gap-4">
               <div>
@@ -1474,7 +1446,7 @@
                 {#each rtExamples as ex}
                   <button
                     class="rounded-full border px-2.5 py-1 font-mono text-[11.5px] transition {rtForm.schedule === ex
-                      ? 'border-accent/60 bg-accent-soft text-text'
+                      ? 'border-accent bg-accent-soft text-text'
                       : 'border-line-strong text-muted hover:text-text'}"
                     onclick={() => rtForm && (rtForm.schedule = ex)}>{ex}</button
                   >
@@ -1488,7 +1460,7 @@
                 {#each [{ id: 'prompt', label: 'Task for the agent', hint: 'The agent gets this as a message and does it.' }, { id: 'heartbeat', label: 'Heartbeat', hint: 'The agent checks a list; you only hear about it when something needs you.' }, { id: 'command', label: 'Command (no AI)', hint: 'PowerShell runs on its own; the agent only hears about failures.' }] as const as k (k.id)}
                   <button
                     class="choice rounded-xl border px-3.5 py-2.5 text-left {rtForm.kind === k.id
-                      ? 'border-accent/60 bg-accent-soft'
+                      ? 'border-accent bg-accent-soft'
                       : 'border-line-strong hover:bg-hover'}"
                     onclick={() => rtForm && (rtForm.kind = k.id)}
                   >
@@ -1546,16 +1518,7 @@
                     <span class="text-faint">· {agent?.name ?? '?'}</span>
                   </div>
                 </div>
-                <button
-                  class="mt-1 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition {r.enabled ? 'bg-accent' : 'bg-line-strong'}"
-                  onclick={() => app.api?.setRoutineEnabled(r.id, !r.enabled).then(loadRoutines).catch((e) => app.error(e))}
-                  role="switch"
-                  aria-checked={r.enabled}
-                  aria-label={r.enabled ? 'Pause' : 'Turn on'}
-                  use:tip={r.enabled ? 'On · click to pause' : 'Paused · click to turn on'}
-                >
-                  <span class="h-4 w-4 rounded-full bg-white transition {r.enabled ? 'translate-x-4' : ''}"></span>
-                </button>
+                <Switch on={r.enabled} label={r.enabled ? 'Pause' : 'Turn on'} onclick={() => app.api?.setRoutineEnabled(r.id, !r.enabled).then(loadRoutines).catch((e) => app.error(e))} />
               </div>
               <div class="mt-2.5 ml-[42px] flex items-center gap-3 border-t border-line pt-2.5">
                 <div class="min-w-0 flex-1 text-[11.5px] leading-relaxed text-faint">
@@ -1597,7 +1560,7 @@
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
           {#each modes as m (m.id)}
             <button
-              class="choice rounded-xl border px-3 py-2.5 text-left {autoDefault === m.id ? 'border-accent/70 bg-accent-soft' : 'border-line-strong hover:bg-hover'}"
+              class="choice rounded-xl border px-3 py-2.5 text-left {autoDefault === m.id ? 'border-accent bg-accent-soft' : 'border-line-strong hover:bg-hover'}"
               aria-pressed={autoDefault === m.id}
               onclick={() => setAutoDefault(m.id)}
             >
@@ -1608,7 +1571,7 @@
             </button>
           {/each}
         </div>
-        <p class="hint">Orbs from "+", designed agents and agents Iris creates start like this.</p>
+        <p class="hint">This also counts for agents that Iris creates.</p>
 
         <div class="label mt-7">Your agents</div>
         <div class="divide-y divide-line overflow-hidden rounded-xl border border-line">
@@ -1634,11 +1597,11 @@
             </div>
           {/each}
         </div>
-        <p class="hint">The same switch as the Auto button in each agent's chat box.</p>
+        <p class="hint">The same switch is in each chat, in the settings button at the top.</p>
       {:else if tab === 'limits'}
         <h3 class="text-[15px] font-semibold">Usage</h3>
         <p class="mb-4 text-[12.5px] text-faint">How much all agents used each day, in tokens and what it cost.</p>
-        <div class="mb-8 max-w-xl"><UsageChart /></div>
+        <div class="mb-8"><UsageChart /></div>
         <h3 class="text-[15px] font-semibold">Limits</h3>
         <p class="mb-5 text-[12.5px] text-faint">
           Caps for all agents together. When one is reached, agents stop until it resets (days at midnight, weeks
@@ -1649,7 +1612,7 @@
           { label: 'Weekly limit', key: 'weekly', presets: weeklyPresets, used: limits?.used_this_week ?? 0, period: 'this week' },
         ] as row (row.key)}
           {@const value = row.key === 'daily' ? daily : weekly}
-          <div class="mb-5 max-w-xl rounded-xl border border-line bg-surface/60 p-4">
+          <div class="mb-5 rounded-xl border border-line bg-surface/60 p-4">
             <div class="mb-3.5">
               <UsageBar label={row.label} used={row.used} limit={value || null} hint={`Used ${row.period}`} />
             </div>
@@ -1657,7 +1620,7 @@
               {#each row.presets as p}
                 <button
                   class="rounded-full border px-3 py-1 text-[12px] transition {value === p
-                    ? 'border-accent/70 bg-accent-soft text-text'
+                    ? 'border-accent bg-accent-soft text-text'
                     : 'border-line-strong text-muted hover:text-text'}"
                   onclick={() => (row.key === 'daily' ? (daily = p) : (weekly = p))}>{p ? tokens(p) : 'Off'}</button
                 >
@@ -1678,7 +1641,7 @@
             </div>
           </div>
         {/each}
-        <div class="flex max-w-xl justify-end">
+        <div class="flex justify-end">
           <button
             class="btn-primary"
             onclick={saveLimits}
@@ -1689,34 +1652,10 @@
         </div>
       {:else if tab === 'search'}
         <h3 class="text-[15px] font-semibold">Web search</h3>
-        <p class="mb-5 text-[12.5px] text-faint">Used by agents with the Web search tool.</p>
-        <div class="max-w-xl space-y-2">
-          {#each [
-            { id: 'auto', title: 'Automatic', text: 'Tavily when a key is saved, otherwise DuckDuckGo.' },
-            { id: 'duckduckgo', title: 'DuckDuckGo', text: 'Free, no key. Works, but can rate-limit busy agents.' },
-            { id: 'tavily', title: 'Tavily', text: 'Built for AI agents. Free plan: 1,000 searches a month, no card.' },
-            {
-              id: 'deepseek',
-              title: 'DeepSeek',
-              text: search?.has_deepseek_key === false
-                ? 'Needs a DeepSeek provider with a key (Settings → AI providers).'
-                : 'DeepSeek’s own search engine, with your DeepSeek key. About $0.75 per 1,000 searches from your DeepSeek balance; pages other readers can’t open are read through DeepSeek too.',
-            },
-          ] as const as o (o.id)}
-            <label
-              class="flex cursor-pointer items-start gap-3 rounded-xl border px-4 py-3 transition {searchProvider === o.id
-                ? 'border-accent/60 bg-accent-soft'
-                : 'border-line-strong hover:bg-hover'}"
-            >
-              <input type="radio" class="mt-1 accent-[var(--c-accent)]" value={o.id} bind:group={searchProvider} />
-              <span>
-                <span class="block text-[13.5px] font-medium">{o.title}</span>
-                <span class="block text-[12.5px] text-faint">{o.text}</span>
-              </span>
-            </label>
-          {/each}
-        </div>
-        <div class="mt-5 max-w-xl">
+        <p class="mb-3 text-[12.5px] text-faint">What agents search the web with{search ? `. In use now: ${searchName(search.active)}` : ''}.</p>
+        <Select label="Search engine" bind:value={searchProvider} options={searchEngines} />
+        <p class="hint">{searchHints[searchProvider]}</p>
+        <div class="mt-5">
           <label class="label" for="tavily-key">Tavily API key</label>
           <input
             id="tavily-key"
@@ -1728,12 +1667,7 @@
           />
           <p class="hint">Get a free key at tavily.com. It's stored only on the server.</p>
         </div>
-        <div class="mt-5 flex max-w-xl items-center gap-2">
-          {#if search}
-            <span class="text-[12.5px] text-muted">
-              Currently using <b class="text-text">{searchName(search.active)}</b>
-            </span>
-          {/if}
+        <div class="mt-5 flex items-center gap-2">
           <div class="ml-auto flex gap-2">
             {#if search?.has_tavily_key}
               <button class="btn-danger" onclick={() => saveSearch(true)} disabled={savingSearch}>Remove key</button>
@@ -1756,13 +1690,13 @@
         {#if audit.length === 0}
           <p class="text-[13px] text-faint">{loadingAudit ? 'Loading…' : 'No tool activity yet.'}</p>
         {:else}
-          <div class="max-h-[420px] overflow-y-auto rounded-xl border border-line scroll-thin">
-            {#each audit as e, i (e.id)}
+          <!-- What each agent did, in plain words; only what went wrong gets a label -->
+          <div class="-mx-2">
+            {#each audit.slice(0, auditShown) as e (e.id)}
               {@const agent = app.agent(e.agent_id)}
+              {@const step = { name: e.tool, arguments: e.arguments, status: e.status, summary: e.summary }}
               <button
-                class="flex w-full items-center gap-3 px-3.5 py-2.5 text-left text-[12.5px] transition hover:bg-hover/60 {i > 0
-                  ? 'border-t border-line'
-                  : ''}"
+                class="flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left text-[13px] transition hover:bg-hover"
                 onclick={() => {
                   if (agent) {
                     app.modal = null;
@@ -1770,19 +1704,20 @@
                   }
                 }}
               >
-                <AgentAvatar {agent} size={22} />
-                <!-- One line on wide windows; on phones the step gets its own two lines, details below -->
-                <span class="min-w-0 flex-1 sm:flex sm:items-center sm:gap-3">
-                  <span class="block text-muted max-sm:line-clamp-2 sm:min-w-0 sm:flex-1 sm:truncate" title={e.summary}>{e.summary}</span>
-                  <span class="flex shrink-0 items-center gap-2 max-sm:mt-1 sm:gap-3">
-                    <span class="rounded-full px-2 py-0.5 text-[11px] {chipFor(e).style}">{chipFor(e).label}</span>
-                    <span class="text-[11px] text-faint sm:w-12 sm:text-right">{(e.duration_ms / 1000).toFixed(1)}s</span>
-                    <span class="text-[11px] text-faint sm:w-16 sm:text-right">{clockTime(e.started_at)}</span>
-                  </span>
+                <AgentAvatar {agent} size={20} still />
+                <span class="flex min-w-0 flex-1 items-baseline gap-2" title={e.summary}>
+                  <span class="truncate text-muted {commandOf(step) ? 'shrink-0' : ''}">{stepTitle(step)}</span>
+                  {#if commandOf(step)}<span class="min-w-0 truncate font-mono text-[12px] text-faint">{commandOf(step)}</span>{/if}
                 </span>
+                {#if e.status !== 'done'}<span class="shrink-0 rounded-full px-2 py-0.5 text-[11px] {chipFor(e).style}">{chipFor(e).label}</span>{/if}
+                {#if e.duration_ms >= 1000}<span class="shrink-0 text-[11.5px] text-faint tabular-nums max-sm:hidden">{(e.duration_ms / 1000).toFixed(1)}s</span>{/if}
+                <span class="w-[4.5rem] shrink-0 text-right text-[11.5px] text-faint tabular-nums">{listTime(e.started_at)}</span>
               </button>
             {/each}
           </div>
+          {#if audit.length > auditShown}
+            <button class="btn-ghost mt-2" onclick={() => (auditShown += 50)}>Show more</button>
+          {/if}
         {/if}
       {:else if tab === 'devices'}
         <h3 class="text-[15px] font-semibold">Paired devices</h3>
@@ -1934,12 +1869,12 @@
       {:else if tab === 'voice'}
         <VoiceSettings />
       {:else if tab === 'appearance'}
-        <h3 class="mb-4 text-[15px] font-semibold">Theme</h3>
+        <h3 class="mb-3 text-[15px] font-semibold">Theme</h3>
         <div class="grid max-w-md grid-cols-2 gap-3">
           {#each [{ id: 'dark', label: 'Dark', icon: Moon }, { id: 'light', label: 'Light', icon: Sun }] as const as t (t.id)}
             <button
               class="flex items-center gap-3 choice rounded-xl border px-4 py-3.5 text-[13.5px] {app.theme === t.id
-                ? 'border-accent/70 bg-accent-soft'
+                ? 'border-accent bg-accent-soft'
                 : 'border-line-strong hover:bg-hover'}"
               onclick={() => app.setTheme(t.id)}
             >
@@ -1957,7 +1892,7 @@
           {#each [{ id: 'always', label: 'Always' }, { id: 'system', label: 'Follow Windows' }, { id: 'off', label: 'Off' }] as const as m (m.id)}
             <button
               class="choice rounded-xl border px-3 py-3 text-[13px] {app.motion === m.id
-                ? 'border-accent/70 bg-accent-soft'
+                ? 'border-accent bg-accent-soft'
                 : 'border-line-strong hover:bg-hover'}"
               onclick={() => app.setMotion(m.id)}>{m.label}</button
             >
@@ -1986,7 +1921,7 @@
         <h3 class="mt-8 text-[13px] font-semibold">Updates</h3>
         {#if app.update}
           {@const u = app.update}
-          <div class="mt-2 max-w-xl space-y-3 text-[13px]">
+          <div class="mt-2 space-y-3 text-[13px]">
             {#if u.available && u.latest}
               {@render whatsNew(u.latest, `You have ${u.current}`)}
               {#if u.latest.windows && u.latest.windows.sha256}
@@ -2051,6 +1986,8 @@
           <p class="mt-2 text-[13px] text-faint">Update information isn't available from this engine yet.</p>
         {/if}
       {/if}
+      </section>
+      {/each}
       </div>{/key}
     </div>
   </div>

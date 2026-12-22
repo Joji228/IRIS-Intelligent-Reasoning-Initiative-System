@@ -6,7 +6,8 @@
 //! user's approval for every call.
 
 pub(crate) mod files;
-mod shell;
+pub mod plan;
+pub(crate) mod shell;
 mod time;
 pub mod web;
 
@@ -226,8 +227,8 @@ pub fn toolset_of(function: &str) -> Option<&'static str> {
         "web_search" => "web_search",
         "web_fetch" => "web_fetch",
         "get_time" => "get_time",
-        "read_file" | "write_file" | "list_files" | "view_image" => "files",
-        "run_command" => "shell",
+        "read_file" | "write_file" | "edit_file" | "search_files" | "list_files" | "view_image" => "files",
+        "run_command" | "check_command" => "shell",
         f if TEAM_FUNCTIONS.contains(&f) => "team",
         f if MODEL_FUNCTIONS.contains(&f) => "models",
         f if SETTINGS_FUNCTIONS.contains(&f) => "settings",
@@ -244,6 +245,10 @@ pub fn needs_approval(function: &str) -> bool {
     // Removing an agent deletes its conversations: always ask.
     if function == "dismiss_agent" {
         return true;
+    }
+    // Looking at, or stopping, a background command the user already approved.
+    if function == "check_command" {
+        return false;
     }
     toolset_of(function)
         .and_then(|id| TOOLSETS.iter().find(|t| t.id == id))
@@ -334,6 +339,29 @@ pub fn specs_for(enabled: &[String]) -> Vec<ToolSpec> {
             "properties": { "topic": { "type": "string", "description": "e.g. \"compaction\", \"voice calls\", \"releases\"." } }
         }),
     ));
+    // A to-do list for longer jobs: every agent (see `plan.rs`).
+    specs.push(spec(
+        "update_plan",
+        "Write or update your to-do list for a job of several steps. Send the whole list every time. The user sees it \
+         as a checklist. Set a step to doing when you start it and to done only when it really is.",
+        json!({
+            "type": "object",
+            "properties": {
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "step": { "type": "string", "description": "A few words, e.g. \"Build the page\"." },
+                            "status": { "type": "string", "enum": ["todo", "doing", "done", "skipped"] }
+                        },
+                        "required": ["step", "status"]
+                    }
+                }
+            },
+            "required": ["steps"]
+        }),
+    ));
     if on("web_search") {
         specs.push(spec(
             "web_search",
@@ -375,22 +403,60 @@ pub fn specs_for(enabled: &[String]) -> Vec<ToolSpec> {
             json!({ "type": "object", "properties": { "path": path } }),
         ));
         specs.push(spec(
+            "search_files",
+            "Find text in the files of your workspace, or a file by its name. Returns file:line and the matching lines. \
+             Quicker than reading whole files to find something.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "What to look for (upper and lower case are the same)." },
+                    "path": { "type": "string", "description": "Only in this file or folder. Optional." },
+                    "regex": { "type": "boolean", "description": "`text` is a regular expression." }
+                },
+                "required": ["text"]
+            }),
+        ));
+        specs.push(spec(
             "view_image",
             "Look at an image file (png, jpg, gif, webp): a path in your workspace or anywhere on this computer.",
             json!({ "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] }),
         ));
         specs.push(spec(
             "read_file",
-            "Read a text file from your workspace.",
-            json!({ "type": "object", "properties": { "path": path }, "required": ["path"] }),
+            "Read a text file from your workspace. A long file comes in parts: the result says how to get the next one.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": path,
+                    "start_line": { "type": "integer", "description": "First line to read (default 1)." },
+                    "lines": { "type": "integer", "description": "How many lines (default: as many as fit)." }
+                },
+                "required": ["path"]
+            }),
         ));
         specs.push(spec(
             "write_file",
-            "Create or overwrite a text file in your workspace (folders are created as needed).",
+            "Create or overwrite a text file in your workspace (folders are created as needed). To change part of an \
+             existing file use edit_file.",
             json!({
                 "type": "object",
                 "properties": { "path": path, "content": { "type": "string", "description": "Full file content." } },
                 "required": ["path", "content"]
+            }),
+        ));
+        specs.push(spec(
+            "edit_file",
+            "Change part of a text file in your workspace: replaces `old` with `new`. `old` must be copied exactly from \
+             the file and appear once (or set all=true).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": path,
+                    "old": { "type": "string", "description": "The exact text to replace, with enough around it to be unique." },
+                    "new": { "type": "string", "description": "What to put there (empty removes it)." },
+                    "all": { "type": "boolean", "description": "Replace every occurrence." }
+                },
+                "required": ["path", "old", "new"]
             }),
         ));
     }
@@ -398,13 +464,33 @@ pub fn specs_for(enabled: &[String]) -> Vec<ToolSpec> {
         specs.push(spec(
             "run_command",
             "Run a PowerShell command with your workspace as the current folder and return its output. \
-             Commands may need the user's approval, so explain briefly why you need it. Times out after 2 minutes: \
-             keep commands quick (short network timeouts like -TimeoutSec 15, a few requests at a time) and \
-             combine related checks into one command instead of many small ones.",
+             It is stopped after 2 minutes \
+             unless you give it more `timeout_seconds`. For something long (an install, a build) or that never ends (a \
+             server), set `background`: it starts, you get a job_id for check_command, and you are told when it ends. \
+             Combine related checks into one command instead of many small ones. This is Windows PowerShell 5.1 (there \
+             is no `pwsh`). Don't search a whole drive for a file: look where it can be, or ask.",
             json!({
                 "type": "object",
-                "properties": { "command": { "type": "string", "description": "The PowerShell command." } },
-                "required": ["command"]
+                "properties": {
+                    "command": { "type": "string", "description": "The PowerShell command." },
+                    "purpose": { "type": "string", "description": "For the user, in their language: what it does, in 2 to 7 plain words, like \"Check free disk space\"." },
+                    "timeout_seconds": { "type": "integer", "description": "5 to 600, default 120." },
+                    "background": { "type": "boolean", "description": "Don't wait for it to end." }
+                },
+                "required": ["command", "purpose"]
+            }),
+        ));
+        specs.push(spec(
+            "check_command",
+            "See how a background command is doing and what it has printed, or stop it.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "job_id": { "type": "string" },
+                    "wait_seconds": { "type": "integer", "description": "Wait up to this long (max 60) for it to end." },
+                    "stop": { "type": "boolean", "description": "Stop it, with everything it started." }
+                },
+                "required": ["job_id"]
             }),
         ));
     }
@@ -690,6 +776,7 @@ pub fn describe(call: &ToolCall) -> String {
         "web_fetch" => format!("Reading {}", short_url(&s("url"))),
         "get_time" => "Checking the date and time".into(),
         "memory" => "Updating memory".into(),
+        "update_plan" => "Updating the plan".into(),
         n if n.starts_with(MCP_PREFIX) => {
             let mut parts = n[MCP_PREFIX.len()..].splitn(2, "__");
             let server = parts.next().unwrap_or_default();
@@ -733,6 +820,10 @@ pub fn describe(call: &ToolCall) -> String {
         "list_files" => format!("Listing files in {}", or_root(&s("path"))),
         "read_file" => format!("Reading {}", s("path")),
         "write_file" => format!("Writing {}", s("path")),
+        "edit_file" => format!("Editing {}", s("path")),
+        "search_files" => format!("Searching the files for “{}”", s("text")),
+        "check_command" if args["stop"].as_bool() == Some(true) => "Stopping a background command".into(),
+        "check_command" => "Checking a background command".into(),
         "run_command" => format!("Run: {}", s("command")),
         "list_agents" => "Checking the team".into(),
         "create_agent" => format!("Creating agent “{}”", s("name")),
@@ -770,17 +861,37 @@ pub async fn run(ctx: &ToolContext, call: &ToolCall) -> ToolOutcome {
             None => ToolOutcome::err("Reading a page failed", "missing `url`"),
         },
         "get_time" => time::now(),
+        "update_plan" => plan::run(&call.arguments),
         "list_files" => files::list(&ctx.workspace, &s("path").unwrap_or_default()),
         "read_file" => match s("path") {
-            Some(p) => files::read(&ctx.workspace, &p),
+            Some(p) => {
+                let n = |k: &str| args[k].as_u64().map(|v| v as usize);
+                files::read(&ctx.workspace, &p, n("start_line").unwrap_or(1), n("lines"))
+            }
             None => ToolOutcome::err("Reading a file failed", "missing `path`"),
         },
         "write_file" => match (s("path"), s("content")) {
             (Some(p), Some(c)) => files::write(&ctx.workspace, &p, &c),
             _ => ToolOutcome::err("Writing a file failed", "missing `path` or `content`"),
         },
+        "edit_file" => match (s("path"), s("old"), s("new")) {
+            (Some(p), Some(old), Some(new)) => files::edit(&ctx.workspace, &p, &old, &new, args["all"].as_bool() == Some(true)),
+            _ => ToolOutcome::err("Editing a file failed", "missing `path`, `old` or `new`"),
+        },
+        "search_files" => match s("text").filter(|t| !t.is_empty()) {
+            Some(t) => {
+                let (ws, path, regex) = (ctx.workspace.clone(), s("path").unwrap_or_default(), args["regex"].as_bool() == Some(true));
+                tokio::task::spawn_blocking(move || files::search(&ws, &path, &t, regex))
+                    .await
+                    .unwrap_or_else(|e| ToolOutcome::err("Searching the files failed", e.to_string()))
+            }
+            None => ToolOutcome::err("Searching the files failed", "missing `text`"),
+        },
         "run_command" => match s("command") {
-            Some(c) => shell::run(&ctx.workspace, &c, Duration::from_secs(120)).await,
+            Some(c) => {
+                let secs = args["timeout_seconds"].as_u64().unwrap_or(120).clamp(5, 600);
+                shell::run(&ctx.workspace, &c, Duration::from_secs(secs)).await
+            }
             None => ToolOutcome::err("Command failed", "missing `command`"),
         },
         other => ToolOutcome::err(format!("Unknown tool {other}"), format!("there is no tool called `{other}` (or it is not enabled for this agent)")),
@@ -795,6 +906,40 @@ pub fn truncate(text: &str, max_chars: usize) -> String {
     }
     let kept: String = text.chars().take(max_chars).collect();
     format!("{kept}\n\n[… shortened: {} more characters not shown]", count - max_chars)
+}
+
+/// Like [`truncate`], but keeps the end too: that's where a command's error or result usually
+/// is. A third of the room goes to the start, the rest to the end.
+pub fn shorten(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(max_chars / 3).collect();
+    let tail: String = text.chars().skip(count - (max_chars - max_chars / 3)).collect();
+    // Whole lines where possible: a line cut in half misleads.
+    let head = head.rfind('\n').filter(|i| *i > head.len() / 2).map_or(head.as_str(), |i| &head[..i]);
+    let tail = tail.find('\n').filter(|i| *i < tail.len() / 2).map_or(tail.as_str(), |i| &tail[i + 1..]);
+    let hidden = count - head.chars().count() - tail.chars().count();
+    format!("{head}\n\n[… {hidden} characters in the middle not shown …]\n\n{tail}")
+}
+
+/// A result too long for the model, saved whole in the agent's workspace so it can look up
+/// the rest instead of running everything again. Returns its path there.
+pub fn keep_full(workspace: &std::path::Path, tool: &str, text: &str) -> Option<String> {
+    const KEEP_FILES: usize = 20;
+    let dir = workspace.join(files::OWN_FOLDER).join("output");
+    std::fs::create_dir_all(&dir).ok()?;
+    let mut old: Vec<PathBuf> = std::fs::read_dir(&dir).ok()?.filter_map(Result::ok).map(|e| e.path()).collect();
+    // Named by time, so the oldest sort first.
+    old.sort();
+    for path in old.iter().take((old.len() + 1).saturating_sub(KEEP_FILES)) {
+        let _ = std::fs::remove_file(path);
+    }
+    let tool: String = tool.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(40).collect();
+    let name = format!("{}-{}-{tool}.txt", chrono::Local::now().format("%Y%m%d-%H%M%S"), &iris_core::new_id()[24..32]);
+    std::fs::write(dir.join(&name), text).ok()?;
+    Some(format!("{}/output/{name}", files::OWN_FOLDER))
 }
 
 fn short_url(url: &str) -> String {
@@ -817,11 +962,11 @@ mod tests {
         let names = |v: &[&str]| -> Vec<String> {
             specs_for(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).into_iter().map(|s| s.name).skip(ALWAYS.len()).collect()
         };
-        const ALWAYS: &[&str] = &["memory", "search_chats", "use_skill", "save_skill", "about_iris"];
+        const ALWAYS: &[&str] = &["memory", "search_chats", "use_skill", "save_skill", "about_iris", "update_plan"];
         let first: Vec<String> = specs_for(&[]).into_iter().map(|s| s.name).collect();
         assert_eq!(first, ALWAYS);
-        assert_eq!(names(&["files"]), vec!["list_files", "view_image", "read_file", "write_file"]);
-        assert_eq!(names(&["shell", "get_time"]), vec!["get_time", "run_command"]);
+        assert_eq!(names(&["files"]), vec!["list_files", "search_files", "view_image", "read_file", "write_file", "edit_file"]);
+        assert_eq!(names(&["shell", "get_time"]), vec!["get_time", "run_command", "check_command"]);
         assert!(names(&[]).is_empty());
         assert_eq!(specs_for(&[])[0].name, "memory");
     }
@@ -854,8 +999,8 @@ mod tests {
 
     #[test]
     fn team_specs() {
-        // After memory, search_chats, use_skill, save_skill and about_iris.
-        let names: Vec<String> = specs_for(&["team".to_string()]).into_iter().map(|s| s.name).skip(5).collect();
+        // After memory, search_chats, use_skill, save_skill, about_iris and update_plan.
+        let names: Vec<String> = specs_for(&["team".to_string()]).into_iter().map(|s| s.name).skip(6).collect();
         assert_eq!(names, TEAM_FUNCTIONS.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert!(needs_approval("dismiss_agent"));
         assert!(!needs_approval("delegate_task"));
@@ -864,6 +1009,7 @@ mod tests {
     #[test]
     fn approval_only_for_shell() {
         assert!(needs_approval("run_command"));
+        assert!(!needs_approval("check_command"));
         assert!(!needs_approval("write_file"));
         assert!(!needs_approval("web_search"));
         assert!(!needs_approval("made_up"));
@@ -873,6 +1019,34 @@ mod tests {
     fn truncation() {
         assert_eq!(truncate("abc", 5), "abc");
         assert!(truncate(&"x".repeat(20), 5).starts_with("xxxxx\n\n[… shortened: 15"));
+    }
+
+    #[test]
+    fn shortening_keeps_the_start_and_the_end() {
+        assert_eq!(shorten("abc", 5), "abc");
+        let log: String = (1..=1000).map(|n| format!("line {n}\n")).collect::<String>() + "error: it broke";
+        let s = shorten(&log, 900);
+        assert!(s.starts_with("line 1\n") && s.ends_with("error: it broke"), "{s}");
+        assert!(s.contains("characters in the middle not shown") && s.chars().count() < 1000);
+        // Only whole lines on both sides of the gap.
+        let (before, after) = s.split_once("\n\n[…").unwrap();
+        assert!(before.lines().all(|l| log.lines().any(|x| x == l)));
+        assert!(after.split("\n\n").nth(1).unwrap().lines().all(|l| log.lines().any(|x| x == l)));
+        // Not only ASCII.
+        assert!(shorten(&"αβγ ".repeat(2000), 500).contains("αβγ"));
+    }
+
+    #[test]
+    fn long_results_are_kept_in_the_workspace_up_to_a_limit() {
+        let ws = std::env::temp_dir().join(format!("iris-keep-{}", uuid::Uuid::new_v4().simple()));
+        let first = keep_full(&ws, "mcp__a/b__c", "all of it").unwrap();
+        assert!(first.starts_with(".iris/output/") && first.ends_with("-mcp__ab__c.txt"), "{first}");
+        assert_eq!(files::read(&ws, &first, 1, None).output, "all of it");
+        for _ in 0..30 {
+            keep_full(&ws, "run_command", "x").unwrap();
+        }
+        assert_eq!(std::fs::read_dir(ws.join(".iris/output")).unwrap().count(), 20);
+        let _ = std::fs::remove_dir_all(&ws);
     }
 
     #[test]

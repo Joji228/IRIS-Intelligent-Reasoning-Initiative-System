@@ -4,9 +4,13 @@
 // keep them current from the live event stream. Every (re)connect refetches,
 // so a dropped connection never leaves stale state behind.
 
+import { tick } from 'svelte';
+import { layout } from './layout.svelte';
 import { orbState, phrases } from './orbs';
 import {
   Archive,
+  ArrowDown,
+  ArrowUp,
   Eraser,
   House,
   MessageSquare,
@@ -103,14 +107,18 @@ function store(key: string, value: unknown) {
   }
 }
 
-/** The left bar's width range (px); orbs scale with it. */
+/** The sidebar's width range (px). */
 export const RAIL_MIN = 60;
 export const RAIL_MAX = 340;
 /** From this width the bar becomes a chat list (names, last message, time). */
 export const RAIL_LIST = 180;
-/** The list's width when opened with the button. */
-export const RAIL_LIST_DEFAULT = 280;
-export const RAIL_DEFAULT = 68;
+/** The list's usual width. */
+export const RAIL_LIST_DEFAULT = 264;
+/** Folded: only the orbs. */
+export const RAIL_DEFAULT = 64;
+
+/** How many messages a chat opens with; older ones load when scrolling up. */
+const PAGE = 40;
 
 class IrisApp {
   api: IrisApi | null = null;
@@ -144,8 +152,10 @@ class IrisApp {
   recent = $state<Thread[]>([]);
   /** Replies being generated, by thread id. */
   running = $state<Record<string, RunInfo>>({});
-  /** Chats being compacted right now, by thread id. */
-  compacting = $state<Record<string, boolean>>({});
+  /** Chats being compacted right now, or done a moment ago, by thread id. */
+  compacting = $state<Record<string, { active: boolean; summarized: number }>>({});
+  /** The agent whose chat the user asked to compact. */
+  private compactAsked = '';
   /** Counts 'compacting' events, to tell whether the engine announces compactions. */
   private compactAnnounced = 0;
   /** Tool calls waiting for the user, by approval id. */
@@ -169,7 +179,7 @@ class IrisApp {
   balancePaused = $state(false);
   /** Daily / weekly token caps and today's / this week's usage. */
   limits = $state<Limits | null>(null);
-  /** When chats compact (Settings → Models); null until loaded. */
+  /** When chats compact (Settings → Models & providers); null until loaded. */
   compaction = $state<Compaction | null>(null);
   /** Short-lived orb expressions (happy after a task, sad after a failure...). */
   moods = $state<Record<string, Mood>>({});
@@ -187,8 +197,8 @@ class IrisApp {
   routinesVersion = $state(0);
   /** The order of the orbs in the left bar (agent ids; Iris always first). */
   orbOrder = $state<string[]>(stored('iris.orbOrder', []));
-  /** The left bar's width; the orbs grow and shrink with it. */
-  railWidth = $state<number>(stored('iris.railWidth', RAIL_DEFAULT));
+  /** The sidebar's width: a chat list, or folded to the orbs. */
+  railWidth = $state<number>(stored('iris.sidebar', RAIL_LIST_DEFAULT));
   /** Messages waiting for busy agents, by thread. */
   queues = $state<Record<string, QueuedMessage[]>>({});
   /** Whether the engine is connected to the I.R.I.S. Link relay. */
@@ -238,6 +248,11 @@ class IrisApp {
   }
 
   /** Agents in rail order: the main one first, then by creation. */
+  /** The API credit is nearly gone (or the provider says it is). */
+  get creditLow() {
+    return !!this.balance && (!this.balance.available || Number(this.balance.total) < 0.5);
+  }
+
   /** Iris first, then the user's own order (new agents at the end, oldest first). */
   get orderedAgents(): Agent[] {
     const rank = (a: Agent) => {
@@ -254,9 +269,19 @@ class IrisApp {
     store('iris.orbOrder', ids);
   }
 
+  /** One place up or down in the list (phones, where dragging would fight with scrolling). */
+  moveAgent(agentId: string, by: -1 | 1) {
+    const ids = this.orderedAgents.filter((a) => a.role !== 'main').map((a) => a.id);
+    const from = ids.indexOf(agentId);
+    const to = from + by;
+    if (from < 0 || to < 0 || to >= ids.length) return;
+    ids.splice(to, 0, ...ids.splice(from, 1));
+    this.setOrbOrder(ids);
+  }
+
   setRailWidth(px: number, save = true) {
     this.railWidth = Math.round(Math.min(RAIL_MAX, Math.max(RAIL_MIN, px)));
-    if (save) store('iris.railWidth', this.railWidth);
+    if (save) store('iris.sidebar', this.railWidth);
   }
 
   /** What an agent is busy with, if anything (for its activity bubble). */
@@ -782,10 +807,16 @@ class IrisApp {
     this.view = { kind: 'home' };
     this.thread = null;
     this.messages = [];
+    this.older = 0;
   }
 
   /** Bumped on every navigation, so a slow load can't overwrite a newer one. */
   private openSeq = 0;
+  /** Messages before the ones loaded, and whether some are on their way. */
+  older = $state(0);
+  loadingOlder = $state(false);
+  /** Goes up when an older message is about to be shown, so the chat stops following new text. */
+  readingOlder = $state(0);
 
   /**
    * Opens an agent's one chat. The switch is immediate; the messages follow,
@@ -800,6 +831,7 @@ class IrisApp {
     if (!same) {
       this.thread = null;
       this.messages = [];
+      this.older = 0;
     }
     await this.loadChat(agentId, seq);
   }
@@ -807,12 +839,21 @@ class IrisApp {
   /** Opens an agent's chat and scrolls to one message (from chat search). */
   async openMessage(agentId: string, messageId: string) {
     await this.openAgent(agentId);
+    // Further back than what's loaded (ids sort by time): fetch up to there.
+    while (this.older && this.messages[0]?.id > messageId) {
+      // Scrolling may have started loading some already.
+      if (this.loadingOlder) await new Promise((r) => setTimeout(r, 50));
+      else if (!(await this.loadOlder(200))) break;
+    }
     const el = await waitFor(() => document.getElementById(`msg-${messageId}`));
     if (!el) {
       this.toast('That message is no longer in the chat');
       return;
     }
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    this.readingOlder++;
+    await tick();
+    // Straight there: a glide gets lost when texts on the way change height. The flash shows where.
+    el.scrollIntoView({ block: 'center', behavior: 'instant' });
     el.classList.add('search-hit');
     setTimeout(() => el.classList.remove('search-hit'), 2400);
   }
@@ -830,12 +871,13 @@ class IrisApp {
     if (!this.api) return;
     this.loadingThread = true;
     try {
-      const detail = await this.api.chat(agentId);
+      const detail = await this.api.chat(agentId, PAGE);
       const v = this.view;
       if (seq !== this.openSeq || v.kind !== 'agent' || v.agentId !== agentId) return;
       this.view = { kind: 'agent', agentId, threadId: detail.thread.id };
       this.thread = detail.thread;
       this.messages = detail.messages;
+      this.older = detail.older ?? 0;
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) {
         if (seq === this.openSeq) this.goHome();
@@ -847,18 +889,57 @@ class IrisApp {
     }
   }
 
+  /** Puts the messages before the ones shown on top. */
+  async loadOlder(count = PAGE): Promise<boolean> {
+    const v = this.view;
+    const first = this.messages[0];
+    if (!this.api || v.kind !== 'agent' || !first || !this.older || this.loadingOlder) return false;
+    this.loadingOlder = true;
+    try {
+      const detail = await this.api.chat(v.agentId, count, first.id);
+      // Reloaded or left in the meantime: these no longer belong on top.
+      if (this.messages[0]?.id !== first.id) return false;
+      this.messages = [...detail.messages, ...this.messages];
+      this.older = detail.older ?? 0;
+      return true;
+    } catch (e) {
+      this.error(e);
+      return false;
+    } finally {
+      this.loadingOlder = false;
+    }
+  }
+
+  /** Loads the outputs of a step's message in full (long ones come shortened). */
+  async loadWhole(stepId: string) {
+    const m = this.messages.find((x) => x.rounds?.some((r) => r.tools.some((t) => t.id === stepId)));
+    if (!m || !this.api) return;
+    try {
+      this.upsertMessage(await this.api.message(m.id));
+    } catch (e) {
+      this.error(e);
+    }
+  }
+
   // ---- right-click menus ----------------------------------------------------------
 
   /** Right-click on an orb (or the chat header's menu button). */
   openAgentMenu(agent: Agent, x: number, y: number) {
     const busy = this.isWorking(agent.id);
+    const here = this.view.kind === 'agent' && this.view.agentId === agent.id;
     this.menu = {
       x,
       y,
       title: agent.name,
       items: [
-        { label: 'Open chat', icon: MessageSquare, action: () => this.openAgent(agent.id) },
+        ...(here ? [] : [{ label: 'Open chat', icon: MessageSquare, action: () => this.openAgent(agent.id) }]),
         { label: 'Edit agent', icon: Pencil, action: () => (this.modal = { kind: 'agent', agentId: agent.id }) },
+        ...(layout.narrow && agent.role !== 'main'
+          ? [
+              { label: 'Move up', icon: ArrowUp, action: () => this.moveAgent(agent.id, -1) },
+              { label: 'Move down', icon: ArrowDown, action: () => this.moveAgent(agent.id, 1) },
+            ]
+          : []),
         {
           label: 'Compact the chat',
           icon: Archive,
@@ -917,6 +998,7 @@ class IrisApp {
       if (this.view.kind === 'agent' && this.view.agentId === agentId) {
         this.thread = detail.thread;
         this.messages = [];
+        this.older = 0;
       }
       this.toast(`${this.agent(agentId)?.name ?? 'The'} chat cleared`);
     } catch (e) {
@@ -931,10 +1013,11 @@ class IrisApp {
       // The engine announces the start and the result (see the 'compacting' event);
       // an older engine doesn't, so then the result is confirmed here.
       const announced = this.compactAnnounced;
+      this.compactAsked = agentId;
       const detail = await this.api.compactChat(agentId);
       if (this.view.kind === 'agent' && this.view.agentId === agentId) {
-        this.thread = detail.thread;
-        this.messages = detail.messages;
+        // (The messages themselves stay as they are.)
+        this.upsertThread(detail.thread);
       }
       if (this.compactAnnounced === announced) this.toast('Chat compacted: older messages are summarized');
     } catch (e) {
@@ -963,6 +1046,7 @@ class IrisApp {
       if (this.view.kind === 'agent' && this.view.threadId === threadId) {
         this.thread = detail.thread;
         this.messages = detail.messages;
+        this.older = detail.older ?? 0;
       }
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) {
@@ -1041,7 +1125,7 @@ class IrisApp {
     try {
       const status = await api.voice();
       if (!status.available) {
-        this.toast('Add a Groq key in Settings → AI providers to make calls');
+        this.toast('Add a Groq key in Settings → Models & providers to make calls');
         this.modal = { kind: 'settings', tab: 'voice' };
         return;
       }
@@ -1221,11 +1305,22 @@ class IrisApp {
       case 'compacting': {
         this.compactAnnounced++;
         if (e.active) {
-          this.compacting[e.thread_id] = true;
+          this.compacting[e.thread_id] = { active: true, summarized: 0 };
         } else {
+          const asked = this.compactAsked === e.agent_id;
+          if (asked) this.compactAsked = '';
+          if (e.summarized > 0 && this.thread?.id === e.thread_id) {
+            // The open chat says so itself, for a few seconds.
+            const done = { active: false, summarized: e.summarized };
+            this.compacting[e.thread_id] = done;
+            setTimeout(() => {
+              if (!this.compacting[e.thread_id]?.active) delete this.compacting[e.thread_id];
+            }, 5000);
+            break;
+          }
           delete this.compacting[e.thread_id];
           const name = this.agent(e.agent_id)?.name ?? 'The agent';
-          if (e.summarized > 0) {
+          if (e.summarized > 0 && asked) {
             // (The new summary itself arrives with 'thread_updated'.)
             this.toast(`${name}'s chat was compacted · ${e.summarized} older ${e.summarized === 1 ? 'message' : 'messages'} summarized`);
           }
@@ -1291,6 +1386,10 @@ class IrisApp {
   }
 
   private upsertThread(thread: Thread) {
+    // Summarized since: how full the chat was no longer holds, the next reply measures it.
+    if (this.thread?.id === thread.id && thread.summary_until > this.thread.summary_until) {
+      for (const m of this.messages) if (m.context_tokens != null) m.context_tokens = null;
+    }
     const list = this.threads[thread.agent_id];
     if (list) {
       const i = list.findIndex((t) => t.id === thread.id);
