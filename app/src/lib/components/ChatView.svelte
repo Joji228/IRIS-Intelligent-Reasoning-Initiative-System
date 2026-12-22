@@ -157,8 +157,6 @@
       </button>
       <div class="flex-1"></div>
       <ChatControls {agent} used={contextUsed} />
-      <!-- The credit lives on Home; here only when it runs low -->
-      {#if app.creditLow}<div class="max-md:hidden"><CreditBadge /></div>{/if}
       <!-- Call: green with a beating dot while on a call with this agent -->
       <button
         class="relative grid size-9 shrink-0 place-items-center rounded-full transition {call.agent?.id === agent.id
@@ -183,6 +181,7 @@
       >
         <Ellipsis size={17} />
       </button>
+      <CreditBadge />
     </header>
 
     <!-- Messages -->

@@ -80,7 +80,7 @@
 
 <div class="relative" bind:this={root}>
   <button
-    class="flex h-9 items-center gap-2 rounded-full pr-3 pl-2 text-[12.5px] whitespace-nowrap transition hover:bg-hover hover:text-text {open ? 'bg-hover text-text' : 'text-muted'}"
+    class="flex h-9 items-center gap-2 rounded-full pr-3 pl-2 max-sm:px-2 text-[12.5px] whitespace-nowrap transition hover:bg-hover hover:text-text {open ? 'bg-hover text-text' : 'text-muted'}"
     onclick={toggle}
     disabled={app.conn !== 'online'}
     use:tip={open ? '' : `Thinking ${reasoningLabel(effort)} · ${effective.label} · chat ${Math.round(pct)}% full`}
@@ -103,7 +103,7 @@
         class="transition-[stroke-dashoffset] duration-500"
       />
     </svg>
-    <span>{reasoningLabel(effort)}<span class="max-sm:hidden"><span class="mx-1.5 text-faint">·</span>{effective.label}</span></span>
+    <span class="max-sm:hidden">{reasoningLabel(effort)}<span class="mx-1.5 text-faint">·</span>{effective.label}</span>
   </button>
 
   {#if open}

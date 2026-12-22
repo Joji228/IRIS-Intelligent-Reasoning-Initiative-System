@@ -30,23 +30,22 @@
   }
 </script>
 
-<div class="relative h-full">
-<div class="h-full overflow-y-auto scroll-thin">
-  <div class="mx-auto flex min-h-full max-w-2xl flex-col px-4 pt-3 pb-10 md:px-6 md:pt-4">
-    <!-- Phones have no sidebar: its buttons sit up here -->
-    <header class="flex h-10 items-center gap-1">
-      {#if layout.narrow}
-        <img src="/iris.png" alt="" class="size-7 rounded-lg" />
-        <span class="ml-1.5 text-[15px] font-semibold tracking-tight">I.R.I.S.</span>
-      {/if}
-      <span class="flex-1"></span>
-      <CreditBadge />
-      {#if layout.narrow}
-        <button class="grid size-10 place-items-center rounded-xl text-muted" onclick={() => (app.modal = { kind: 'search' })} aria-label="Search chats"><Search size={19} /></button>
-        <button class="grid size-10 place-items-center rounded-xl text-muted" onclick={() => (app.modal = { kind: 'settings' })} aria-label="Settings"><Settings size={19} /></button>
-      {/if}
-    </header>
-
+<div class="relative flex h-full flex-col">
+  <!-- Phones have no sidebar: its buttons sit up here. The credit is in the same corner as in chats. -->
+  <header class="flex h-14 shrink-0 items-center gap-1 pr-2 pl-4 md:px-4">
+    {#if layout.narrow}
+      <img src="/iris.png" alt="" class="size-7 rounded-lg" />
+      <span class="ml-1.5 text-[15px] font-semibold tracking-tight">I.R.I.S.</span>
+    {/if}
+    <span class="flex-1"></span>
+    <CreditBadge />
+    {#if layout.narrow}
+      <button class="grid size-10 place-items-center rounded-xl text-muted" onclick={() => (app.modal = { kind: 'search' })} aria-label="Search chats"><Search size={19} /></button>
+      <button class="grid size-10 place-items-center rounded-xl text-muted" onclick={() => (app.modal = { kind: 'settings' })} aria-label="Settings"><Settings size={19} /></button>
+    {/if}
+  </header>
+<div class="min-h-0 flex-1 overflow-y-auto scroll-thin">
+  <div class="mx-auto flex min-h-full max-w-2xl flex-col px-4 pb-10 md:px-6">
     <!-- With nothing else on the page the greeting sits a little above the middle -->
     <div class={layout.list ? 'pt-[max(1rem,13vh)]' : 'pt-8 md:pt-12'}>
       {#if iris && !layout.narrow}

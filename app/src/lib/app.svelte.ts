@@ -407,8 +407,9 @@ class IrisApp {
       this.balanceNone = false;
       this.balanceUpdated = Date.now();
     } catch (e) {
-      this.balance = null;
+      // No key, or nothing to show: no figure. Any other failure keeps the last one.
       this.balanceNone = e instanceof ApiError && e.status === 501;
+      if (e instanceof ApiError && [412, 501].includes(e.status)) this.balance = null;
       this.balanceError = e instanceof ApiError && e.status === 412 ? 'Add an API key' : e instanceof Error ? e.message : String(e);
     } finally {
       this.balanceLoading = false;

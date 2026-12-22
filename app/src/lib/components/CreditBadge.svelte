@@ -1,6 +1,7 @@
 <script lang="ts">
-  // The default provider's API credit, top right (chat header and Home).
-  import { RefreshCw, Wallet } from '@lucide/svelte';
+  // What is left at the default provider (DeepSeek), in the top right corner of Home and of
+  // every chat. It refreshes by itself; a click opens what was spent.
+  import { Wallet } from '@lucide/svelte';
   import { app } from '../app.svelte';
   import { relativeTime } from '../time';
   import { tip } from '../tooltip';
@@ -12,35 +13,32 @@
     const value = Number.isFinite(n) ? n.toFixed(2) : amount;
     return symbols[currency] ? `${symbols[currency]}${value}` : `${value} ${currency}`;
   };
-  const credit = $derived(app.balance ? money(app.balance.total, app.balance.currency) : app.balanceError === NO_KEY ? NO_KEY : '—');
-  const low = $derived(app.creditLow || app.balanceError === NO_KEY);
+  const noKey = $derived(!app.balance && app.balanceError === NO_KEY);
+  const credit = $derived(app.balance ? money(app.balance.total, app.balance.currency) : noKey ? NO_KEY : '—');
+  const low = $derived(app.creditLow || noKey);
   const detail = $derived(
     app.balance
-      ? `${app.defaultModel?.provider_name ?? 'API'} credit: ${credit} (topped up ${money(app.balance.topped_up, app.balance.currency)}, granted ${money(app.balance.granted, app.balance.currency)}) · updated ${relativeTime(app.balanceUpdated)}${app.balancePaused ? ' · auto-refresh paused while idle' : ''}`
-      : app.balanceError || 'API credit',
+      ? `${credit} left at ${app.defaultModel?.provider_name ?? 'your AI provider'} · ${app.balanceError ? "can't check right now, last seen" : 'updated'} ${relativeTime(app.balanceUpdated)}`
+      : app.balanceError || 'Checking what is left…',
   );
+
+  function open() {
+    void app.refreshBalance(true);
+    app.modal = { kind: 'settings', tab: noKey ? 'providers' : 'limits' };
+  }
 </script>
 
-<!-- Click for the account; the figure refreshes by itself, and on a click of the arrow. -->
 {#if !app.balanceNone}
-<div class="group flex shrink-0 items-center rounded-full pl-2.5 transition hover:bg-hover/60">
   <button
-    class="flex items-center gap-1.5 py-1.5 text-[12.5px] tabular-nums transition {low ? 'font-medium text-warn' : 'text-faint hover:text-text'}"
-    onclick={() => (app.modal = { kind: 'settings', tab: 'providers' })}
+    class="flex h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] whitespace-nowrap tabular-nums transition hover:bg-hover max-sm:px-1.5 {low
+      ? 'font-medium text-warn'
+      : 'text-muted hover:text-text'}"
+    onclick={open}
     use:tip={detail}
     data-tip-side="bottom"
+    aria-label={app.balance ? `${credit} left` : credit}
   >
-    <Wallet size={13} class="shrink-0" />
+    <Wallet size={14} class="shrink-0 max-sm:hidden" />
     {credit}
   </button>
-  <button
-    class="rounded-full p-1.5 text-faint opacity-0 transition group-hover:opacity-100 hover:text-text focus-visible:opacity-100 {app.balanceLoading ? 'opacity-100' : ''}"
-    onclick={() => app.refreshBalance(true)}
-    use:tip={'Refresh credit'}
-    data-tip-side="bottom"
-    aria-label="Refresh credit"
-  >
-    <RefreshCw size={12} class={app.balanceLoading ? 'animate-spin' : ''} />
-  </button>
-</div>
 {/if}
