@@ -48,6 +48,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
@@ -111,6 +116,11 @@ fun CardTitle(title: String, hint: String? = null) {
 @Composable
 fun Hint(text: String, color: Color = C.faint) = Txt(text, 13.sp, color, lineHeight = 18.sp)
 
+@Composable
+fun RowIcon(icon: ImageVector) = Box(Modifier.size(38.dp).background(C.accentSoft, RoundedCornerShape(Radius.sm)), contentAlignment = Alignment.Center) {
+    Icon(icon, C.accentHi, 19.dp)
+}
+
 /** A tappable line in a list: icon, title, what it's set to, chevron. */
 @Composable
 fun NavRow(icon: ImageVector, title: String, value: String? = null, onClick: () -> Unit) {
@@ -119,9 +129,7 @@ fun NavRow(icon: ImageVector, title: String, value: String? = null, onClick: () 
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(38.dp).background(C.accentSoft, RoundedCornerShape(Radius.sm)), contentAlignment = Alignment.Center) {
-            Icon(icon, C.accentHi, 19.dp)
-        }
+        RowIcon(icon)
         Column(Modifier.weight(1f)) {
             Txt(title, 16.sp, C.text, FontWeight.Medium)
             if (value != null) Txt(value, 13.sp, C.faint, maxLines = 1)
@@ -141,6 +149,7 @@ fun Switch(checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = tru
     val track by animateColorAsState(if (checked) C.accent else C.lineStrong, Motion.standard(), label = "track")
     Box(
         Modifier.width(52.dp).height(32.dp).background(track, CircleShape)
+            .semantics { toggleableState = ToggleableState(checked) }
             .press(enabled, Role.Switch) { onChange(!checked) }.padding(4.dp),
     ) {
         Box(Modifier.offset(x = x).size(24.dp).background(Color.White, CircleShape))
@@ -151,7 +160,8 @@ fun Switch(checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = tru
 @Composable
 fun SwitchRow(title: String, hint: String?, checked: Boolean, onChange: (Boolean) -> Unit, badge: (@Composable () -> Unit)? = null) {
     Row(
-        Modifier.fillMaxWidth().press { onChange(!checked) },
+        // (One switch for TalkBack too: the row says its name and whether it's on.)
+        Modifier.fillMaxWidth().semantics { toggleableState = ToggleableState(checked) }.press(role = Role.Switch) { onChange(!checked) },
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -162,7 +172,7 @@ fun SwitchRow(title: String, hint: String?, checked: Boolean, onChange: (Boolean
             }
             if (hint != null) Txt(hint, 13.sp, C.faint, lineHeight = 18.sp)
         }
-        Switch(checked, onChange)
+        Box(Modifier.clearAndSetSemantics { }) { Switch(checked, onChange) }
     }
 }
 
@@ -309,9 +319,9 @@ fun GroupTitle(text: String) =
 
 /** A compact switch between a few options, with the chosen one highlighted. */
 @Composable
-fun Segmented(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+fun Segmented(options: List<Pair<String, String>>, selected: String, fill: Boolean = false, onSelect: (String) -> Unit) {
     Row(
-        Modifier.border(1.dp, C.lineStrong, RoundedCornerShape(Radius.sm)).padding(3.dp),
+        (if (fill) Modifier.fillMaxWidth() else Modifier).border(1.dp, C.lineStrong, RoundedCornerShape(Radius.sm)).padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         for ((id, label) in options) {
@@ -320,9 +330,11 @@ fun Segmented(options: List<Pair<String, String>>, selected: String, onSelect: (
             val fg by animateColorAsState(if (on) C.accentHi else C.muted, Motion.quick(), label = "segText")
             Txt(
                 label, 12.5.sp, fg, if (on) FontWeight.SemiBold else FontWeight.Normal,
-                Modifier.clip(RoundedCornerShape(Radius.sm)).background(bg)
+                (if (fill) Modifier.weight(1f) else Modifier).clip(RoundedCornerShape(Radius.sm)).background(bg)
+                    .semantics { this.selected = on }
                     .press(role = Role.RadioButton) { onSelect(id) }
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 13.dp),
+                align = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1,
             )
         }
     }

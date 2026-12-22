@@ -1,6 +1,22 @@
 package dev.iris.app.ui
 
 import android.annotation.SuppressLint
+import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.delay
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -61,11 +77,13 @@ val LocalVisualSend = staticCompositionLocalOf<((String) -> Unit)?> { null }
 private const val SEND_AFTER_TOUCH_MS = 2500L
 private const val SEND_GAP_MS = 1500L
 
-/** The tallest a card gets in the chat; taller visuals scroll, or open full screen. */
-private const val MAX_HEIGHT = 560
-
-/** Heights already measured, so a card scrolled back into view doesn't jump. */
-private val heights = HashMap<Int, Int>()
+/**
+ * A card is as tall as what's in it, up to [TALLEST] dp: a card that scrolled by itself would
+ * catch the finger on its way through the chat. Beyond that the chat shows its first [WINDOW]
+ * dp, and the rest is one tap away, full screen.
+ */
+private const val TALLEST = 1400
+private const val WINDOW = 560
 
 private const val BASE = "https://visual.iris.invalid/"
 
@@ -95,6 +113,73 @@ private class Bridge(private val onMessage: (JSONObject) -> Unit) {
     }
 }
 
+/**
+ * A card's page and what it told us. It outlives the row it's drawn in for a while (see
+ * [VisualPool]), so what the user typed or picked in it is still there after scrolling away.
+ */
+private class Live(context: Context, val key: String, html: String, fontScale: Float, height: Int) {
+    var height by mutableIntStateOf(height)
+    var error by mutableStateOf<String?>(null)
+    /** Android took its web process away (short of memory): it has to be made anew. */
+    var gone by mutableStateOf(false)
+    var onSend: ((String) -> Unit)? = null
+    val view = visualView(
+        context, html, fontScale,
+        onSize = { if (it > 0) { this.height = it; VisualPool.heights[key] = it } },
+        onError = { error = it }, onSend = { onSend?.invoke(it) }, onGone = { gone = true },
+    )
+}
+
+/**
+ * The cards' pages. Making one takes a while and memory, so the last few that scrolled out of
+ * view are kept, and no more: a chat with thirty cards never holds thirty browsers.
+ */
+private object VisualPool {
+    private const val KEEP = 4
+    private val idle = LinkedHashMap<String, Live>()
+    private var chats = 0
+
+    /** Heights already measured, so a card scrolled back into view doesn't jump. */
+    val heights = HashMap<String, Int>()
+
+    fun key(html: String, fontScale: Float) = "${html.hashCode()}/${html.length}/$fontScale"
+    fun has(key: String) = key in idle
+
+    fun take(context: Context, key: String, html: String, fontScale: Float): Live {
+        idle.remove(key)?.let {
+            if (!it.gone) {
+                (it.view.parent as? ViewGroup)?.removeView(it.view)
+                it.view.onResume()
+                return it
+            }
+            it.view.destroy()
+        }
+        return Live(context, key, html, fontScale, heights[key] ?: 0)
+    }
+
+    fun give(live: Live) {
+        live.onSend = null
+        if (chats == 0 || live.gone || live.key in idle) return live.view.destroy()
+        live.view.onPause()
+        idle[live.key] = live
+        while (idle.size > KEEP) idle.remove(idle.keys.first())?.view?.destroy()
+    }
+
+    fun opened() { chats++ }
+    fun closed() {
+        if (--chats > 0) return
+        idle.values.forEach { it.view.destroy() }
+        idle.clear()
+    }
+}
+
+/** Keeps cards that scrolled out of view ready while the chat this is in is open. */
+@Composable
+fun KeepVisuals() = DisposableEffect(Unit) {
+    VisualPool.opened()
+    onDispose { VisualPool.closed() }
+}
+
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 private fun visualView(
     context: Context,
@@ -102,7 +187,8 @@ private fun visualView(
     fontScale: Float,
     onSize: (Int) -> Unit,
     onError: (String) -> Unit,
-    onSend: ((String) -> Unit)?,
+    onSend: (String) -> Unit,
+    onGone: () -> Unit,
 ): WebView {
     val view = WebView(context)
     val payload = JSONObject().put("type", "render").put("html", html).put("theme", theme()).toString()
@@ -140,6 +226,12 @@ private fun visualView(
             if (request.isForMainFrame && (url.startsWith("data:") || url == BASE)) return null
             return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
         }
+
+        // Without this, Android ending the web process (it does when memory runs low) ends the app.
+        override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
+            onGone()
+            return true
+        }
     }
     view.addJavascriptInterface(
         Bridge { msg ->
@@ -153,7 +245,7 @@ private fun visualView(
                 "send" -> {
                     val now = SystemClock.uptimeMillis()
                     val text = msg.optString("text").trim().take(1000)
-                    if (onSend != null && text.isNotEmpty() && now - lastTouch < SEND_AFTER_TOUCH_MS && now - lastSend > SEND_GAP_MS) {
+                    if (text.isNotEmpty() && now - lastTouch < SEND_AFTER_TOUCH_MS && now - lastSend > SEND_GAP_MS) {
                         lastSend = now
                         onSend(text)
                     }
@@ -169,63 +261,84 @@ private fun visualView(
 /** A visual card in a reply. While the reply is still streaming the block, a placeholder. */
 @Composable
 fun VisualCard(title: String, html: String, closed: Boolean) {
-    val key = html.hashCode()
-    var showCode by remember { mutableStateOf(false) }
     var full by remember { mutableStateOf(false) }
-    var height by remember(key) { mutableIntStateOf(heights[key] ?: 0) }
-    var error by remember(key) { mutableStateOf<String?>(null) }
-    val fontScale = LocalDensity.current.fontScale
     val send = LocalVisualSend.current
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.md)).background(C.surface)) {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Lucide.Sparkles, C.accentHi, 16.dp)
             Txt(title.ifBlank { "Visual" }, 13.sp, C.muted, FontWeight.Medium, Modifier.weight(1f).padding(start = 8.dp), maxLines = 1)
-            if (closed) {
-                IconButton(Lucide.Code, { showCode = !showCode }, tint = if (showCode) C.accentHi else C.faint, size = 16.dp)
-                IconButton(Lucide.Maximize, { full = true }, size = 16.dp)
-            } else {
-                Box(Modifier.height(48.dp))
-            }
+            if (closed) IconButton(Lucide.Maximize, { full = true }, size = 16.dp, label = "Open full screen")
+            else Box(Modifier.height(48.dp))
         }
-        when {
-            !closed -> Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { Shimmer("Building visual…") }
-            showCode -> BasicText(
-                html,
-                style = style(12.5.sp, C.muted, lineHeight = 19.sp, mono = true),
-                softWrap = false,
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
-            )
-            else -> Box(Modifier.fillMaxWidth().height(if (height > 0) height.coerceAtMost(MAX_HEIGHT).dp else 120.dp)) {
-                AndroidView(
-                    factory = { ctx ->
-                        visualView(ctx, html, fontScale, onSize = { if (it > 0) { height = it; heights[key] = it } }, onError = { error = it }, onSend = send)
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                    onRelease = { it.destroy() },
-                )
-                if (height == 0 && error == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Shimmer("Building visual…") }
-            }
-        }
-        if (!showCode && closed) error?.let {
-            Txt("This visual hit an error: $it", 12.sp, C.danger, modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp), maxLines = 2)
-        }
+        if (closed) VisualBody(html, send) { full = true }
+        else Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { Shimmer("Building visual…") }
     }
     if (full) VisualFullScreen(title, html, send?.let { s -> { text: String -> full = false; s(text) } }) { full = false }
 }
 
-/** A visual on its own screen, scrolling if it's tall. */
+@Composable
+private fun VisualBody(html: String, send: ((String) -> Unit)?, onFull: () -> Unit) {
+    val context = LocalContext.current
+    val fontScale = LocalDensity.current.fontScale
+    val key = remember(html, fontScale) { VisualPool.key(html, fontScale) }
+    // A card only flying past doesn't start a page: one has to stay a moment first.
+    var ready by remember(key) { mutableStateOf(VisualPool.has(key)) }
+    LaunchedEffect(key) { if (!ready) { delay(80); ready = true } }
+    var tries by remember(key) { mutableIntStateOf(0) }
+    val live = if (ready) remember(key, tries) { VisualPool.take(context, key, html, fontScale) } else null
+    live?.onSend = send
+    if (live?.gone == true) LaunchedEffect(live) { if (tries < 3) tries++ }
+
+    val height = live?.height ?: VisualPool.heights[key] ?: 0
+    val cut = height > TALLEST
+    val shown = remember(live) { Animatable(if ((live?.height ?: 0) > 0) 1f else 0f) }
+    LaunchedEffect(live, height > 0) { if (live != null && height > 0) shown.animateTo(1f, tween(200)) }
+    Box(Modifier.fillMaxWidth().height(if (height == 0) 120.dp else if (cut) WINDOW.dp else height.dp).clipToBounds()) {
+        if (live != null) key(live) {
+            AndroidView(
+                factory = { live.view },
+                // A tall one is laid out in full and cut off: it has nothing to scroll by itself.
+                modifier = Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true)
+                    .height(height.coerceIn(120, 4000).dp)
+                    // (Never fully see-through: a page that isn't drawn doesn't lay itself out either.)
+                    .graphicsLayer { alpha = shown.value.coerceAtLeast(0.02f) },
+                onRelease = { VisualPool.give(live) },
+            )
+        }
+        if (height == 0 && live?.error == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Shimmer("Building visual…") }
+        if (cut) Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(96.dp)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, C.surface))).press(onClick = onFull),
+            contentAlignment = Alignment.BottomCenter,
+        ) { Txt("Show all of it", 13.sp, C.accentHi, FontWeight.Medium, Modifier.padding(bottom = 14.dp)) }
+    }
+    live?.error?.let {
+        Txt("This visual hit an error: $it", 12.sp, C.danger, modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp), maxLines = 2)
+    }
+}
+
+/** A visual on its own screen, scrolling if it's tall, with its code one tap away. */
 @Composable
 private fun VisualFullScreen(title: String, html: String, onSend: ((String) -> Unit)?, onClose: () -> Unit) {
     val fontScale = LocalDensity.current.fontScale
-    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(C.bg).systemBarsPadding()) {
+    var code by remember { mutableStateOf(false) }
+    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Column(Modifier.fillMaxSize().background(C.bg).systemBarsPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Lucide.Sparkles, C.accentHi, 20.dp)
                 Txt(title.ifBlank { "Visual" }, 16.sp, C.text, FontWeight.SemiBold, Modifier.weight(1f).padding(start = 10.dp), maxLines = 1)
-                IconButton(Lucide.X, onClose, tint = C.muted, size = 24.dp)
+                IconButton(Lucide.Code, { code = !code }, tint = if (code) C.accentHi else C.muted, label = if (code) "Show the visual" else "Show its code")
+                IconButton(Lucide.X, onClose, tint = C.muted, size = 24.dp, label = "Close")
             }
-            AndroidView(
-                factory = { ctx -> visualView(ctx, html, fontScale, onSize = {}, onError = {}, onSend = onSend) },
+            if (code) SelectionContainer {
+                BasicText(
+                    html,
+                    style = style(12.5.sp, C.muted, lineHeight = 19.sp, mono = true),
+                    softWrap = false,
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(16.dp),
+                )
+            } else AndroidView(
+                factory = { ctx -> visualView(ctx, html, fontScale, onSize = {}, onError = {}, onSend = { onSend?.invoke(it) }, onGone = onClose) },
                 modifier = Modifier.fillMaxSize(),
                 onRelease = { it.destroy() },
             )

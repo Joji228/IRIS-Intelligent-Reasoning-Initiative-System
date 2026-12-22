@@ -4,7 +4,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +36,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -69,6 +69,8 @@ fun SignInScreen(vm: IrisViewModel) {
     var name by rememberSaveable { mutableStateOf(vm.defaultDeviceName) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(vm.signinError) }
+    // Nearly everyone scans the code; the rest is one tap away.
+    var byHand by rememberSaveable { mutableStateOf(false) }
 
     fun run(block: suspend () -> Unit) {
         busy = true
@@ -130,7 +132,7 @@ fun SignInScreen(vm: IrisViewModel) {
             Image(painterResource(R.drawable.iris_logo), null, Modifier.size(64.dp).clip(RoundedCornerShape(Radius.md)))
             Spacer(Modifier.height(18.dp))
             Txt("I.R.I.S.", 24.sp, C.text, FontWeight.SemiBold)
-            Txt("Pair this phone to reach your agents from anywhere", 13.sp, C.faint, modifier = Modifier.padding(top = 4.dp))
+            Txt("Pair this phone to reach your agents from anywhere", 14.sp, C.muted, modifier = Modifier.padding(top = 4.dp), align = TextAlign.Center)
 
             Spacer(Modifier.height(28.dp))
             Button("Scan the pairing QR code", ::scan, Modifier.fillMaxWidth(), Lucide.ScanLine, busy = busy, padding = PaddingValues14)
@@ -138,12 +140,14 @@ fun SignInScreen(vm: IrisViewModel) {
             Button("Paste a pairing link", ::paste, Modifier.fillMaxWidth(), primary = false, enabled = !busy, padding = PaddingValues14)
             Txt(
                 "On the server: Settings → Remote access → Show a pairing code.",
-                12.sp, C.faint, modifier = Modifier.padding(top = 8.dp),
+                13.sp, C.faint, modifier = Modifier.padding(top = 12.dp), align = TextAlign.Center,
             )
+            if (!byHand && error.isNotEmpty()) Txt(error, 13.5.sp, C.danger, modifier = Modifier.padding(top = 12.dp), align = TextAlign.Center)
 
-            Spacer(Modifier.height(26.dp))
-            Column(
-                Modifier.fillMaxWidth().background(C.surface, RoundedCornerShape(Radius.lg)).padding(16.dp),
+            Spacer(Modifier.height(18.dp))
+            FoldLine(byHand, { byHand = !byHand }) { Txt("Use a code or password", 14.sp, C.muted, FontWeight.Medium) }
+            Fold(byHand) { Column(
+                Modifier.padding(top = 8.dp).fillMaxWidth().background(C.surface, RoundedCornerShape(Radius.lg)).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(Modifier.fillMaxWidth().background(C.elevated, RoundedCornerShape(Radius.sm)).padding(4.dp)) {
@@ -151,7 +155,7 @@ fun SignInScreen(vm: IrisViewModel) {
                         val on = mode == m
                         Row(
                             Modifier.weight(1f).background(if (on) C.surface else C.elevated, RoundedCornerShape(Radius.sm))
-                                .press { mode = m }.padding(vertical = 9.dp),
+                                .press { mode = m }.padding(vertical = 13.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -215,7 +219,7 @@ fun SignInScreen(vm: IrisViewModel) {
                     busy = busy,
                     padding = PaddingValues14,
                 )
-            }
+            } }
             Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Lucide.ShieldCheck, C.faint, 13.dp)
                 Txt("End-to-end encrypted between this phone and your server.", 11.5.sp, C.faint)
@@ -228,12 +232,12 @@ private val PaddingValues14 = androidx.compose.foundation.layout.PaddingValues(h
 
 /**
  * The relay is always reached over https, even when the address is typed with http://.
- * The one exception is for development: a debug build may use a relay running on the same
+ * The one exception is for development: debug and preview builds may use a relay running on the same
  * computer (`wrangler dev`, reached through `adb reverse`), which only speaks plain http.
  */
 private fun normalizeRelay(s: String): String {
     val raw = s.trim().trimEnd('/')
-    if (dev.iris.app.BuildConfig.DEBUG && LOCAL_RELAY.matches(raw)) return raw
+    if (dev.iris.app.BuildConfig.LOCAL_RELAY && LOCAL_RELAY.matches(raw)) return raw
     val t = raw.removePrefix("https://").removePrefix("http://")
     return "https://$t"
 }

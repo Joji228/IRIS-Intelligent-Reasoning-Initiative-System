@@ -30,4 +30,13 @@ class DetailsTest {
         assertEquals("Done.", p.spoken)
         assertEquals("", p.details)
     }
+
+    @Test
+    fun aClosingLineIsNotShown() {
+        val p = splitDetails("All good.\n[details]\nThe numbers.\n[/details]\nThe source.\n")
+        assertEquals("All good.", p.spoken)
+        assertEquals("The numbers.\nThe source.", p.details)
+        assertEquals("All good.\n\nThe numbers.", copyText("All good.\n[details]\nThe numbers.\n[/details]"))
+        assertEquals("As it was", copyText("As it was"))
+    }
 }

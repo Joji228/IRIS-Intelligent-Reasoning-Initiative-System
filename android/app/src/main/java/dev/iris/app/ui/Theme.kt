@@ -36,7 +36,8 @@ object C {
 
     val text = Color(0xFFECECF1)
     val muted = Color(0xFFA3A3B8)
-    val faint = Color(0xFF6C6C82)
+    /** (Lighter than the desktop's: small text on a phone, often outdoors. 4.7:1 or better everywhere.) */
+    val faint = Color(0xFF85859D)
 
     val accent = Color(0xFF8B5CF6)
     val accentHi = Color(0xFFA78BFA)

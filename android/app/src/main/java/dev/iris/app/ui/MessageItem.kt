@@ -1,44 +1,38 @@
 package dev.iris.app.ui
 
 import android.content.ClipData
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import dev.iris.app.data.copyText
+import dev.iris.app.data.fromEngine
+import dev.iris.app.data.planOf
+import dev.iris.app.data.saidEarlier
+import kotlinx.coroutines.delay
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.BitmapFactory
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
@@ -74,15 +67,16 @@ import dev.iris.app.data.ToolStep
 import dev.iris.app.data.modelName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonObject
 import java.text.DateFormat
 import java.util.Date
 
 @Composable
-fun MessageItem(vm: IrisViewModel, message: Message, agent: Agent?, isLast: Boolean) {
+fun MessageItem(
+    vm: IrisViewModel, message: Message, agent: Agent?, isLast: Boolean,
+    /** Set when this message (the user's latest) can still be changed. */
+    onEdit: ((Message) -> Unit)? = null,
+) {
     val c = message.content
     when {
         message.role == "user" && c.startsWith(Prefixes.ROUTINE) -> Note(Lucide.Clock, C.accentHi) {
@@ -95,10 +89,10 @@ fun MessageItem(vm: IrisViewModel, message: Message, agent: Agent?, isLast: Bool
             Lucide.Rocket, if (Regex("FAILED|never reported").containsMatchIn(c)) C.danger else C.success,
         ) { c.removePrefix(Prefixes.RELEASE).lineSequence().first().split(". ").first().trim() + "." }
         message.role == "user" && c.startsWith(Prefixes.UPDATE) -> Note(Lucide.CircleCheck, C.success) {
-            "${c.removePrefix(Prefixes.UPDATE).substringBefore(" has finished").trim()} finished its task · ${agent?.name ?: "the agent"} is reporting back"
+            "${c.removePrefix(Prefixes.UPDATE).substringBefore(" has finished").trim()} finished its task"
         }
         message.role == "user" && c.startsWith(Prefixes.TASK) && c.contains(']') -> TaskMessage(vm, message, agent)
-        message.role == "user" -> UserMessage(vm, message)
+        message.role == "user" -> UserMessage(vm, message, onEdit)
         message.role == "assistant" -> AssistantMessage(vm, message, agent, isLast)
     }
 }
@@ -123,7 +117,7 @@ private fun TaskMessage(vm: IrisViewModel, message: Message, agent: Agent?) {
     val sender = vm.agents.firstOrNull { it.name == from }
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (sender != null) Orb(sender, 26.dp) else Icon(Lucide.ClipboardList, C.accentHi, 16.dp)
+            if (sender != null) Orb(sender, 26.dp, still = true) else Icon(Lucide.ClipboardList, C.accentHi, 16.dp)
             Txt("Task from $from", 13.5.sp, C.text, FontWeight.SemiBold)
             Txt(clock(message.createdAt), 11.sp, C.faint)
         }
@@ -153,7 +147,9 @@ private fun Note(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: an
 }
 
 @Composable
-private fun UserMessage(vm: IrisViewModel, message: Message) {
+private fun UserMessage(vm: IrisViewModel, message: Message, onEdit: ((Message) -> Unit)?) {
+    val overlays = LocalOverlays.current
+    val context = LocalContext.current
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (a in message.attachments) {
             if (a.kind == "image") {
@@ -173,10 +169,21 @@ private fun UserMessage(vm: IrisViewModel, message: Message) {
         if (message.content.isNotEmpty()) {
             val deep = message.content.startsWith(Prefixes.RESEARCH)
             val call = message.content.startsWith(Prefixes.VOICE)
-            val time = clock(message.createdAt)
+            val time = remember(message.createdAt) { clock(message.createdAt) }
+            val text = when {
+                deep -> message.content.removePrefix(Prefixes.RESEARCH).trim()
+                call -> message.content.removePrefix(Prefixes.VOICE).trim()
+                else -> message.content
+            }
+            // A long press shows what you can do with it (like other chat apps).
+            fun actions() = overlays.menu(null, buildList {
+                add(MenuItem("Copy", Lucide.Copy) { copyToClipboard(context, text); vm.showToast("Copied") })
+                if (onEdit != null) add(MenuItem("Edit and send again", Lucide.Pencil) { onEdit(message) })
+            })
             Column(
                 Modifier.widthIn(max = 310.dp)
-                    .background(C.bubbleMe, ME_SHAPE)
+                    .clip(ME_SHAPE).background(C.bubbleMe)
+                    .pressLong(onLong = ::actions, longLabel = "Copy or edit") {}
                     .padding(start = 15.dp, end = 12.dp, top = 9.dp, bottom = 7.dp),
             ) {
                 if (deep) {
@@ -192,24 +199,26 @@ private fun UserMessage(vm: IrisViewModel, message: Message) {
                     }
                 }
                 Box {
-                    SelectionContainer {
-                        // Room for the time at the end of the last line (it sits on top).
-                        BasicText(
+                    // Room for the time at the end of the last line (it sits on top).
+                    BasicText(
+                        remember(text, time) {
                             buildAnnotatedString {
-                                append(
-                                    when {
-                                        deep -> message.content.removePrefix(Prefixes.RESEARCH).trim()
-                                        call -> message.content.removePrefix(Prefixes.VOICE).trim()
-                                        else -> message.content
-                                    },
-                                )
+                                append(text)
                                 withStyle(SpanStyle(color = Color.Transparent, fontSize = 11.sp)) { append("\u2002\u2002$time") }
-                            },
-                            style = style(15.sp, Color.White, lineHeight = 22.sp),
-                        )
-                    }
-                    Txt(time, 10.5.sp, Color.White.copy(alpha = 0.65f), modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = 1.dp))
+                            }
+                        },
+                        style = style(15.sp, Color.White, lineHeight = 22.sp),
+                    )
+                    Txt(time, 11.sp, Color.White.copy(alpha = 0.8f), modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = 1.dp))
                 }
+            }
+            // The one you may want to fix: one tap, no long press to discover.
+            if (onEdit != null) Row(
+                Modifier.offset(y = (-6).dp).press { onEdit(message) }.heightIn(min = 40.dp).padding(horizontal = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Lucide.Pencil, C.faint, 12.dp)
+                Txt("Edit", 12.5.sp, C.faint)
             }
         }
     }
@@ -235,348 +244,86 @@ private fun AssistantMessage(vm: IrisViewModel, message: Message, agent: Agent?,
     val rounds = message.rounds.ifEmpty { listOf(Round(message.reasoning, message.content)) }
     val lastRound = rounds.last()
     val idle = streaming && lastRound.content.isEmpty() && lastRound.reasoning.isEmpty() && lastRound.tools.isEmpty()
-    // On a phone, every agent's tool steps fold into one box; only the answer, a question for
-    // you (ask_user) and steps waiting for your OK stay out.
+    // The steps fold into one line; only the plan, answers and a question for you stay out.
+    // (A step that waits for your OK is asked about above the message box.)
     val asks = lastRound.tools.isNotEmpty() && lastRound.tools.all { it.name == "ask_user" }
     val finalIdx = if (lastRound.tools.isEmpty() || asks) rounds.size - 1 else rounds.size
-    // A reply that is only a question has no work to fold.
-    val compact = rounds.subList(0, finalIdx).any { it.tools.isNotEmpty() }
+    val before = rounds.subList(0, finalIdx)
+    val plan = remember(message.rounds) { planOf(rounds) }
+    // Text it already gave as an answer, before it had to finish its plan.
+    val said = saidEarlier(before)
+    val work = remember(message.rounds) {
+        before.filter { it !in said }.map { r -> if (r.tools.any { it.name == "update_plan" }) r.copy(tools = r.tools.filter { it.name != "update_plan" }) else r }
+    }
     // What the user answered: their next message after this reply.
-    val answer = run {
-        val i = vm.messages.indexOfFirst { it.id == message.id }
-        if (i < 0) null
-        else vm.messages.drop(i + 1).firstOrNull {
-            it.role == "user" && !it.content.startsWith("[I.R.I.S.") && !it.content.startsWith(Prefixes.ROUTINE) &&
-                !it.content.startsWith(Prefixes.TASK)
-        }?.content
+    val answer = if (!asks) null else remember(message.id) {
+        derivedStateOf {
+            vm.messages.asSequence().dropWhile { it.id != message.id }.drop(1)
+                .firstOrNull { it.role == "user" && !fromEngine(it.content) }?.content
+        }
+    }.value
+    val spokenTo = remember(message.id) {
+        vm.messages.lastOrNull { it.role == "user" && it.id < message.id }?.content?.startsWith(Prefixes.VOICE) == true
     }
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (plan != null) PlanCard(plan, streaming)
+        if (work.any { it.tools.isNotEmpty() }) WorkCard(vm, message.id, work, streaming)
+        for (r in said) Reply(r.content, spokenTo = spokenTo)
+        if (finalIdx < rounds.size) {
+            if (lastRound.reasoning.isNotEmpty()) Thinking(vm, lastRound.reasoning, streaming && lastRound.content.isEmpty())
+            if (lastRound.content.isNotEmpty()) Reply(lastRound.content, streaming, spokenTo)
+            if (asks) for (step in lastRound.tools) QuestionCard(vm, agent, step, answer, live = !streaming)
+        }
+        if (idle) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.heightIn(min = 40.dp)) {
+            Orb(agent, 26.dp, working = true)
+            Shimmer(agent?.let { vm.statusLine(it.id) } ?: "Thinking…", 14.sp)
+        }
+        when (message.status) {
+            "error" -> Row(
+                Modifier.fillMaxWidth().background(C.dangerSoft, RoundedCornerShape(Radius.md)).padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Lucide.CircleAlert, C.danger, 16.dp)
+                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                    Txt("The reply failed", 14.sp, C.danger, FontWeight.Medium)
+                    SelectionContainer { Txt(message.error.orEmpty(), 13.sp, C.muted, lineHeight = 18.sp) }
+                }
+                if (isLast) Box(Modifier.heightIn(min = 48.dp).press { vm.regenerate() }.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                    Txt("Retry", 14.sp, C.text, FontWeight.Medium)
+                }
+            }
+            "cancelled" -> Txt("Stopped", 12.5.sp, C.faint)
+        }
+        if (!streaming && message.content.isNotEmpty()) ReplyFooter(vm, message, isLast)
+        // The room its buttons will take, so nothing moves when it's done.
+        else if (streaming && lastRound.content.isNotEmpty() && lastRound.tools.isEmpty()) Box(Modifier.height(44.dp))
+    }
+}
+
+/** When it was said; under the latest reply, what you can do with it. */
+@Composable
+private fun ReplyFooter(vm: IrisViewModel, message: Message, isLast: Boolean) {
+    val time = remember(message.createdAt) { clock(message.createdAt) }
+    if (!isLast) return Txt(time, 11.sp, C.faint)
     val context = LocalContext.current
-
-    Column(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Orb(agent, 28.dp, working = streaming)
-            Txt(agent?.name ?: "Agent", 13.5.sp, C.text, FontWeight.SemiBold)
-            Txt(clock(message.createdAt), 11.sp, C.faint)
-        }
-        Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (compact) {
-                val work = rounds.subList(0, finalIdx)
-                WorkCard(vm, work, streaming)
-                for (step in work.flatMap { it.tools }.filter { it.status == "awaiting_approval" && it.approvalId != null }) {
-                    ToolCard(vm, step)
-                }
-                if (finalIdx < rounds.size) {
-                    if (lastRound.reasoning.isNotEmpty()) Thinking(lastRound.reasoning, streaming && lastRound.content.isEmpty())
-                    if (lastRound.content.isNotEmpty()) ReplyBubbles(lastRound.content, first = true)
-                    for (step in lastRound.tools.filter { it.name == "ask_user" }) QuestionCard(vm, agent, step, answer, live = !streaming)
-                }
-            } else {
-                rounds.forEachIndexed { i, round ->
-                    val isLastRound = i == rounds.size - 1
-                    if (round.reasoning.isNotEmpty()) {
-                        Thinking(round.reasoning, streaming && isLastRound && round.content.isEmpty() && round.tools.isEmpty())
-                    }
-                    if (round.content.isNotEmpty()) ReplyBubbles(round.content, first = rounds.subList(0, i).none { it.content.isNotEmpty() })
-                    for (step in round.tools) {
-                        if (step.name == "ask_user") QuestionCard(vm, agent, step, answer, live = !streaming) else ToolCard(vm, step)
-                    }
-                }
-            }
-            if (idle) Shimmer("Thinking…", 14.sp)
-            else if (streaming && lastRound.content.isNotEmpty() && lastRound.tools.isEmpty()) Caret()
-            when (message.status) {
-                "error" -> Row(
-                    Modifier.fillMaxWidth().background(C.dangerSoft, RoundedCornerShape(Radius.md))
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(Lucide.CircleAlert, C.danger, 16.dp, Modifier.padding(top = 1.dp))
-                    Column(Modifier.weight(1f)) {
-                        Txt("The reply failed", 13.5.sp, C.danger, FontWeight.Medium)
-                        Txt(message.error.orEmpty(), 13.sp, C.muted)
-                    }
-                    if (isLast) Txt("Retry", 13.sp, C.text, FontWeight.Medium, Modifier.press { vm.regenerate() }.padding(4.dp))
-                }
-                "cancelled" -> Txt("Stopped", 12.5.sp, C.faint)
-            }
-            // Only under the latest reply (older ones can still be selected and copied), and
-            // pulled left so the copy icon lines up with the text instead of sitting indented.
-            if (!streaming && message.content.isNotEmpty() && isLast) {
-                Row(Modifier.offset(x = (-12).dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(Lucide.Copy, {
-                        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                            .setPrimaryClip(ClipData.newPlainText("reply", message.content))
-                    }, size = 17.dp, modifier = Modifier.size(44.dp))
-                    if (isLast) IconButton(Lucide.RotateCcw, { vm.regenerate() }, size = 17.dp, modifier = Modifier.size(44.dp))
-                    message.model?.let { Txt(modelName(it), 11.sp, C.faint, modifier = Modifier.padding(start = 4.dp)) }
-                }
-            }
-        }
+    val haptics = LocalHapticFeedback.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
+    // Pulled left, so the icon lines up with the text.
+    Row(Modifier.height(44.dp).offset(x = (-14).dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(if (copied) Lucide.Check else Lucide.Copy, {
+            copyToClipboard(context, copyText(message.content))
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            copied = true
+        }, tint = if (copied) C.success else C.faint, size = 17.dp)
+        IconButton(Lucide.RotateCcw, { vm.regenerate() }, size = 17.dp)
+        Txt(time + (message.model?.let { " · ${modelName(it)}" } ?: ""), 11.sp, C.faint, maxLines = 1, modifier = Modifier.padding(start = 4.dp))
     }
 }
 
-@Composable
-private fun Thinking(text: String, live: Boolean) {
-    // Folded unless opened, so long reasoning never floods the chat.
-    var open by remember { mutableStateOf(false) }
-    Column {
-        Row(
-            Modifier.press { open = !open }.padding(vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Lucide.Sparkles, C.accentHi, 13.dp)
-            if (live) Shimmer("Thinking…", 13.5.sp) else Txt("Thought process", 13.5.sp, C.muted)
-            Chevron(open, C.muted)
-        }
-        AnimatedVisibility(open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            Row(Modifier.padding(top = 8.dp).height(IntrinsicSize.Min)) {
-                Box(Modifier.width(2.dp).fillMaxHeight().background(C.lineStrong))
-                SelectionContainer {
-                    Txt(text, 13.sp, C.faint, lineHeight = 20.sp, modifier = Modifier.padding(start = 12.dp).heightIn(max = 320.dp).verticalScroll(rememberScrollState()))
-                }
-            }
-        }
-    }
-}
-
-private fun toolIcon(name: String) = when (name) {
-    "web_search" -> Lucide.Search
-    "web_fetch" -> Lucide.Globe
-    "get_time" -> Lucide.Clock
-    "list_files", "read_file", "write_file" -> Lucide.FileText
-    "run_command" -> Lucide.Terminal
-    "list_agents", "create_agent", "dismiss_agent", "check_task" -> Lucide.Users
-    "delegate_task" -> Lucide.Send
-    else -> Lucide.Wrench
-}
-
-private fun args(step: ToolStep): JsonObject? = runCatching { Json.parseToJsonElement(step.arguments.ifEmpty { "{}" }).jsonObject }.getOrNull()
-
-private val prettyJson = Json { prettyPrint = true }
-
-@Composable
-fun ToolCard(vm: IrisViewModel, step: ToolStep, flat: Boolean = false) {
-    val a = remember(step.arguments) { args(step) }
-    val command = (a?.get("command") as? JsonPrimitive)?.content.orEmpty()
-    val pretty = remember(a) { if (a != null && a.isNotEmpty()) prettyJson.encodeToString(JsonObject.serializer(), a) else "" }
-
-    if (step.status == "awaiting_approval" && step.approvalId != null) {
-        val detail = vm.approvals[step.approvalId]?.detail
-        Column(
-            Modifier.fillMaxWidth().background(C.warn.copy(alpha = 0.09f), RoundedCornerShape(Radius.md))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Lucide.ShieldAlert, C.warn, 16.dp)
-                Txt("Approval needed", 13.5.sp, C.warn, FontWeight.SemiBold)
-            }
-            Txt(
-                if (detail != null) "${step.summary}. Review the change:"
-                else "The agent wants to ${if (command.isNotEmpty()) "run this command" else "use ${step.name}"}:",
-                13.sp, C.muted,
-            )
-            CodeBox(detail ?: command.ifEmpty { pretty }, 260)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button("Approve", { vm.decide(step.approvalId, true) }, icon = Lucide.Check)
-                Button("Deny", { vm.decide(step.approvalId, false) }, icon = Lucide.X, primary = false)
-            }
-        }
-        return
-    }
-
-    var open by remember { mutableStateOf(false) }
-    Column(
-        // Inside the work box it's a plain line, not a box in a box.
-        Modifier.fillMaxWidth().background(if (flat) Color.Transparent else C.surface, RoundedCornerShape(Radius.md))
-            .animateContentSize(),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().press { open = !open }.padding(horizontal = 10.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val err = step.status == "error"
-            Box(
-                Modifier.size(24.dp).background(if (err) C.dangerSoft else C.accentSoft, RoundedCornerShape(Radius.sm)),
-                contentAlignment = Alignment.Center,
-            ) { Icon(toolIcon(step.name), if (err) C.danger else C.accentHi, 13.dp) }
-            Box(Modifier.weight(1f)) {
-                if (step.status == "running") Shimmer(step.summary.ifEmpty { step.name }, 13.sp)
-                else Txt(step.summary.ifEmpty { step.name }, 13.sp, C.muted, maxLines = 1)
-            }
-            if (step.autoApproved != null) {
-                Pill(bg = C.accentSoft, modifier = Modifier) {
-                    Icon(Lucide.ShieldCheck, C.accentHi, 10.dp)
-                    Txt("Auto", 10.5.sp, C.accentHi, FontWeight.Medium)
-                }
-            }
-            val fin = step.finishedAt
-            if (fin != null && step.startedAt > 0) Txt("%.1fs".format((fin - step.startedAt) / 1000.0), 11.sp, C.faint)
-            when (step.status) {
-                "running" -> Spinner(14.dp)
-                "done" -> Icon(Lucide.Check, C.success, 14.dp)
-                "error" -> Icon(Lucide.X, C.danger, 14.dp)
-                "denied" -> Icon(Lucide.Ban, C.warn, 14.dp)
-                else -> Icon(Lucide.Ban, C.faint, 14.dp)
-            }
-            Chevron(open)
-        }
-        if (open) {
-            Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                step.autoApproved?.let { Txt("Auto-approved by the safety check: $it", 12.sp, C.accentHi) }
-                if (pretty.isNotEmpty()) {
-                    Txt("INPUT", 10.5.sp, C.faint, FontWeight.SemiBold)
-                    CodeBox(command.ifEmpty { pretty }, 160)
-                }
-                if (step.output.isNotEmpty()) {
-                    Txt("RESULT", 10.5.sp, C.faint, FontWeight.SemiBold)
-                    CodeBox(step.output, 260)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CodeBox(text: String, maxHeight: Int) {
-    SelectionContainer {
-        Txt(
-            text, 12.sp, C.muted, mono = true, lineHeight = 18.sp,
-            modifier = Modifier.fillMaxWidth().heightIn(max = maxHeight.dp)
-                .background(C.code, RoundedCornerShape(Radius.sm))
-                .verticalScroll(rememberScrollState()).padding(10.dp),
-        )
-    }
-}
-
-/** Step names in words, for the work card's tally. */
-private val WORK_KINDS = mapOf(
-    "run_command" to ("command" to "commands"),
-    "write_file" to ("file written" to "files written"),
-    "code_write" to ("file written" to "files written"),
-    "code_edit" to ("edit" to "edits"),
-    "read_file" to ("file read" to "files read"),
-    "code_read" to ("file read" to "files read"),
-    "list_files" to ("folder listed" to "folders listed"),
-    "web_search" to ("search" to "searches"),
-    "web_fetch" to ("page read" to "pages read"),
-    "browser_open" to ("page opened" to "pages opened"),
-    "browser_read" to ("page read" to "pages read"),
-    "search_chats" to ("chat search" to "chat searches"),
-    "system_status" to ("health check" to "health checks"),
-    "app_updates" to ("update check" to "update checks"),
-    "windows_updates" to ("update check" to "update checks"),
-    "search_apps" to ("app search" to "app searches"),
-    "update_apps" to ("install" to "installs"),
-    "install_app" to ("install" to "installs"),
-    "uninstall_app" to ("removal" to "removals"),
-    "power" to ("power action" to "power actions"),
-    "memory" to ("memory note" to "memory notes"),
-    "view_image" to ("image viewed" to "images viewed"),
-    "browser_click" to ("click" to "clicks"),
-    "browser_type" to ("entry typed" to "entries typed"),
-    "get_settings" to ("settings look" to "settings looks"),
-    "change_setting" to ("setting changed" to "settings changed"),
-    "about_iris" to ("guide lookup" to "guide lookups"),
-    "check_task" to ("task check" to "task checks"),
-)
-
-/** An agent's behind-the-scenes work (or Iris's team) folded into one box with a live status line. */
-@Composable
-private fun WorkCard(vm: IrisViewModel, rounds: List<Round>, live: Boolean) {
-    var open by remember { mutableStateOf(false) }
-    val steps = rounds.flatMap { it.tools }
-    fun argOf(s: ToolStep, key: String) = (args(s)?.get(key) as? JsonPrimitive)?.content?.trim().orEmpty()
-    val helpers = steps.mapNotNull {
-        when (it.name) {
-            "delegate_task" -> argOf(it, "agent")
-            "create_agent" -> argOf(it, "name")
-            else -> null
-        }?.takeIf(String::isNotEmpty)
-    }.distinctBy { it.lowercase() }.map { name -> name to vm.agents.firstOrNull { it.name.equals(name, true) } }
-    val waitingOn = helpers.firstOrNull { (_, a) -> a != null && vm.isWaiting(a.id) }
-    val workingOn = helpers.filter { (_, a) -> a != null && vm.isWorking(a.id) }
-    val lastStep = steps.lastOrNull()
-    val active = live || waitingOn != null || workingOn.isNotEmpty()
-    val names = helpers.joinToString(", ") { it.first }
-    // What the steps were, in words: "9 commands, 1 file written, 2 searches" (as on the desktop).
-    val tally = steps.groupBy { WORK_KINDS[it.name] ?: ("other step" to "other steps") }
-        .entries.joinToString(", ") { (kind, list) -> "${list.size} ${if (list.size == 1) kind.first else kind.second}" }
-    val failed = steps.count { it.status == "error" || it.status == "denied" }
-    val title = when {
-        helpers.isNotEmpty() ->
-            "$names ${if (active) (if (helpers.size > 1) "are" else "is") + " on it" else if (helpers.size > 1) "helped" else "helped out"}"
-        active || steps.size == 1 -> lastStep?.summary ?: "Working…"
-        else -> "Worked through ${steps.size} steps"
-    }
-    val status = when {
-        waitingOn != null -> "${waitingOn.first} needs your approval"
-        workingOn.isNotEmpty() -> {
-            val (name, a) = workingOn.first()
-            val what = a?.let { vm.activityOf(it.id) }
-            "$name is working${if (what != null && what != "thinking") " · ${what.replace('_', ' ')}" else "…"}"
-        }
-        live && helpers.isEmpty() -> "${steps.size} ${if (steps.size == 1) "step" else "steps"} so far · $tally"
-        live -> lastStep?.summary ?: "Working…"
-        // One step: its real outcome (a "task was stopped" summary shouldn't read "Done").
-        helpers.isEmpty() && steps.size == 1 -> when {
-            steps[0].status == "error" -> "Failed"
-            steps[0].status == "denied" -> "Denied"
-            steps[0].status == "cancelled" || Regex("\\bstopped\\b", RegexOption.IGNORE_CASE).containsMatchIn(steps[0].summary) -> "Stopped"
-            else -> "Done"
-        }
-        helpers.isEmpty() -> tally + if (failed > 0) " · $failed failed" else ""
-        else -> "${steps.size} ${if (steps.size == 1) "step" else "steps"}"
-    }
-
-    Column(
-        Modifier.fillMaxWidth().background(C.surface, RoundedCornerShape(Radius.md))
-            .border(1.dp, if (waitingOn != null) C.warn.copy(alpha = 0.45f) else Color.Transparent, RoundedCornerShape(Radius.md))
-            .animateContentSize(),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().press { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (helpers.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
-                    for ((_, a) in helpers.take(3)) {
-                        if (a != null) Orb(a, 24.dp, working = live && vm.isWorking(a.id), waiting = vm.isWaiting(a.id))
-                        else Box(Modifier.size(24.dp).background(C.accentSoft, RoundedCornerShape(Radius.sm)), contentAlignment = Alignment.Center) {
-                            Icon(Lucide.Users, C.accentHi, 12.dp)
-                        }
-                    }
-                }
-            } else {
-                Box(Modifier.size(24.dp).background(C.accentSoft, RoundedCornerShape(Radius.sm)), contentAlignment = Alignment.Center) {
-                    Icon(lastStep?.let { toolIcon(it.name) } ?: Lucide.Wrench, C.accentHi, 13.dp)
-                }
-            }
-            Column(Modifier.weight(1f)) {
-                Txt(title, 13.5.sp, C.text, FontWeight.Medium, maxLines = 1)
-                if (active && waitingOn == null) Shimmer(status, 12.sp, FontWeight.Normal)
-                else Txt(status, 12.sp, if (waitingOn != null) C.warn else C.faint, maxLines = 1)
-            }
-            when {
-                waitingOn != null -> Icon(Lucide.ShieldAlert, C.warn, 15.dp)
-                active -> Spinner(14.dp)
-            }
-            Chevron(open)
-        }
-        if (open) {
-            Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (round in rounds) {
-                    if (round.reasoning.isNotEmpty()) Thinking(round.reasoning, false)
-                    if (round.content.isNotEmpty()) Markdown(round.content, color = C.muted, size = 14f)
-                    for (step in round.tools) ToolCard(vm, step, flat = true)
-                }
-            }
-        }
-    }
-}
+fun copyToClipboard(context: Context, text: String) =
+    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("I.R.I.S.", text))
 
 /** A chevron that turns to point down when its section is open. */
 @Composable
@@ -585,22 +332,13 @@ fun Chevron(open: Boolean, tint: androidx.compose.ui.graphics.Color = C.faint) {
     Icon(Lucide.ChevronRight, tint, 14.dp, Modifier.rotate(angle))
 }
 
-/** The pulsing bar at the end of a reply that is still coming in. */
-@Composable
-private fun Caret() {
-    val a by rememberInfiniteTransition("caret").animateFloat(
-        1f, 0.2f, infiniteRepeatable(tween(550), RepeatMode.Reverse), "alpha",
-    )
-    Box(Modifier.size(width = 3.dp, height = 16.dp).graphicsLayer { alpha = a }.background(C.accentHi, RoundedCornerShape(2.dp)))
-}
-
 /**
  * An agent's question with answers to tap (its ask_user tool). Picking one, or typing your own,
  * sends it as your next message; once answered the card shows what you chose.
  */
 @Composable
 fun QuestionCard(vm: IrisViewModel, agent: Agent?, step: ToolStep, answer: String?, live: Boolean) {
-    val a = remember(step.arguments) { args(step) }
+    val a = remember(step.arguments) { args(step.arguments) }
     val question = (a?.get("question") as? JsonPrimitive)?.content.orEmpty()
     if (question.isEmpty() || agent == null) return
     val options = remember(a) {
@@ -694,32 +432,34 @@ fun QuestionCard(vm: IrisViewModel, agent: Agent?, step: ToolStep, answer: Strin
 private val ME_SHAPE = RoundedCornerShape(Radius.lg, Radius.lg, Radius.sm, Radius.lg)
 
 /**
- * An agent's words, straight on the background with no bubble: the full width of the phone for
- * reading, like other chat apps' assistant replies. Only your own messages sit in a bubble.
+ * What the agent said, straight on the background with no bubble: the full width of the phone
+ * for reading. A report has its details folded under it.
  */
 @Composable
-private fun Bubble(text: String, @Suppress("UNUSED_PARAMETER") first: Boolean) {
-    Box(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) { SelectionContainer { Markdown(text) } }
-}
-
-/**
- * A reply as one bubble, or, for a voice call reply with a `[details]` line, the part that
- * was said aloud, a subtle divider, then the details that are only shown here.
- */
-@Composable
-private fun ReplyBubbles(text: String, first: Boolean) {
+private fun Reply(text: String, live: Boolean = false, spokenTo: Boolean = false) {
     val parts = remember(text) { splitDetails(text) }
-    if (parts.details == null) {
-        Bubble(text, first)
-        return
+    val details = parts.details
+    if (parts.spoken.isNotEmpty()) SelectionContainer(Modifier.fillMaxWidth()) { Markdown(parts.spoken, live = live && details == null) }
+    if (details == null || details.isEmpty() && !live) return
+    // Nothing but details: then they are the answer.
+    if (parts.spoken.isEmpty()) return SelectionContainer(Modifier.fillMaxWidth()) { Markdown(details, live = live) }
+    // (On a call the first part was said aloud; the rest is meant for the screen, so it starts open.)
+    var open by rememberSaveable { mutableStateOf(spokenTo) }
+    Column {
+        FoldLine(open, { open = !open }) {
+            if (live) Shimmer("Writing the details…", 13.5.sp) else Txt("Details", 13.5.sp, C.muted, FontWeight.Medium)
+        }
+        Fold(open) { Indented { SelectionContainer { Markdown(details, live = live) } } }
     }
-    if (parts.spoken.isNotEmpty()) Bubble(parts.spoken, first)
-    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.weight(1f).height(1.dp).background(C.line))
-        Txt("DETAILS", 10.5.sp, C.faint)
-        Box(Modifier.weight(1f).height(1.dp).background(C.line))
-    }
-    if (parts.details.isNotEmpty()) Bubble(parts.details, first = false)
 }
 
-private fun clock(ms: Long): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(ms))
+/** What unfolds under a line, set in from it by a thin rule. */
+@Composable
+fun Indented(content: @Composable () -> Unit) = Box(
+    Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 6.dp).drawBehind {
+        drawRect(C.lineStrong, Offset(7.dp.toPx(), 0f), androidx.compose.ui.geometry.Size(1.dp.toPx(), size.height))
+    }.padding(start = 20.dp),
+) { content() }
+
+private val CLOCK: DateFormat = DateFormat.getTimeInstance(DateFormat.SHORT)
+private fun clock(ms: Long): String = CLOCK.format(Date(ms))

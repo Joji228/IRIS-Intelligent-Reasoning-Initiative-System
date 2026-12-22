@@ -16,6 +16,8 @@ import dev.iris.app.MainActivity
 import dev.iris.app.R
 import dev.iris.app.link.LinkConnection
 import dev.iris.app.link.LinkState
+import dev.iris.app.link.LinkTimes
+import dev.iris.app.link.watchNetwork
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,7 +28,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
@@ -164,8 +165,11 @@ class LinkService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var link: LinkConnection? = null
     private var watch: Job? = null
+    private var stopWatching = {}
 
     private val names = HashMap<String, String>()
+    /** Each chat's agent, once known. */
+    private val owners = HashMap<String, String>()
     private val seenProblems = HashSet<String>()
     private var problemsLoaded = false
 
@@ -238,15 +242,20 @@ class LinkService : Service() {
                 )
                 Push.disable(this)
             },
-            // Less often than on screen: easier on the battery, still inside the relay's 45 s.
+            // Less often than on screen, and with longer waits while the server is away: easier on
+            // the battery. (A new network is tried at once, see below.)
             pingEvery = 30_000,
+            times = LinkTimes(longestRetry = 60_000),
         )
+        stopWatching = watchNetwork(this) { l.nudge(moved = true) }
         link = l
         scope.launch { l.state.collect { Push.linkState.value = it } }
         l.start()
     }
 
     private fun drop() {
+        stopWatching()
+        stopWatching = {}
         link?.stop()
         link = null
         Push.linkState.value = LinkState.Offline
@@ -270,7 +279,8 @@ class LinkService : Service() {
             "approval_requested" -> {
                 if (!Push.choices.value.approvals) return
                 val a = irisJson.decodeFromJsonElement<PendingApproval>(e["approval"] ?: return)
-                Push.show(this, "approvals", "${name(a.agentId)} needs your OK", a.summary, "approval-${a.agentId}", a.agentId)
+                val alert = approvalAlert(name(a.agentId), a)
+                Push.show(this, "approvals", alert.title, alert.body, "approval-${a.agentId}", a.agentId)
             }
             "message_completed" -> {
                 val m = irisJson.decodeFromJsonElement<Message>(e["message"] ?: return)
@@ -284,23 +294,18 @@ class LinkService : Service() {
 
     /** A finished reply: a question gets its own kind; replies to Iris's hand-offs stay quiet. */
     private suspend fun afterReply(l: LinkConnection, m: Message) {
-        val detail = get(l, "/v1/threads/${m.threadId}")?.let { irisJson.decodeFromJsonElement<ThreadDetail>(it) } ?: return
-        val agentId = detail.thread.agentId
-        val tag = "reply-$agentId"
-        val step = m.rounds.lastOrNull()?.tools?.lastOrNull { it.name == "ask_user" }
-        val question = step?.let {
-            runCatching { irisJson.parseToJsonElement(it.arguments).jsonObject["question"]?.jsonPrimitive?.content }.getOrNull()
-        }
-        if (question != null) {
-            if (Push.choices.value.questions) Push.show(this, "questions", "${name(agentId)} asks", question, tag, agentId)
-            return
-        }
-        if (!Push.choices.value.replies) return
+        // Whose chat it is, and the message it answers: the last few are enough.
+        val agentId = owners[m.threadId]
+        val path = if (agentId != null) "/v1/agents/$agentId/chat?last=6" else "/v1/threads/${m.threadId}"
+        val detail = get(l, path)?.let { irisJson.decodeFromJsonElement<ThreadDetail>(it) } ?: return
+        owners[m.threadId] = detail.thread.agentId
         val i = detail.messages.indexOfFirst { it.id == m.id }
         val trigger = detail.messages.take(if (i < 0) detail.messages.size else i).lastOrNull { it.role == "user" }
-        if (trigger?.content?.startsWith("[Task from ") == true) return
-        val body = snippet(m.content).ifEmpty { return }
-        Push.show(this, "replies", name(agentId), body, tag, agentId)
+        val id = detail.thread.agentId
+        val alert = replyAlert(name(id), m, trigger?.content.orEmpty()) ?: return
+        val kind = if (questionOf(m) != null) "questions" else "replies"
+        if (if (kind == "questions") !Push.choices.value.questions else !Push.choices.value.replies) return
+        Push.show(this, kind, alert.title, alert.body, "reply-$id", id)
     }
 
     private suspend fun loadProblems(l: LinkConnection, quiet: Boolean) {
@@ -309,16 +314,6 @@ class LinkService : Service() {
             if (!seenProblems.add(p.id) || quiet || !Push.choices.value.problems) continue
             Push.show(this, "problems", p.title.ifEmpty { "Something failed" }, p.detail.ifEmpty { name(p.agentId) }, "problem-${p.id}", p.agentId)
         }
-    }
-
-    /** A reply as one plain line (no Markdown), like the engine's snippet. */
-    private fun snippet(text: String): String {
-        val plain = text.lines()
-            .map { it.trim().trimStart('#', '>', '-', '*', ' ').trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("```") }
-            .joinToString(" ")
-            .replace("**", "").replace("`", "")
-        return if (plain.length <= 180) plain else plain.take(179).trimEnd() + "…"
     }
 }
 

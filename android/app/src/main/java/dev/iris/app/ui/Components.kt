@@ -1,17 +1,18 @@
 package dev.iris.app.ui
 
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.LaunchedEffect
@@ -109,32 +110,36 @@ fun Txt(
 /** The "Working…" text: a highlight sweeping across, like the web app's .shimmer. */
 @Composable
 fun Shimmer(text: String, size: TextUnit = 13.sp, weight: FontWeight = FontWeight.Medium, modifier: Modifier = Modifier) {
-    val x by rememberInfiniteTransition("shimmer").animateFloat(
+    val x = rememberInfiniteTransition("shimmer").animateFloat(
         0f, 1f, infiniteRepeatable(tween(2200, easing = LinearEasing)), "x",
     )
+    // The light only passes over the drawn text: nothing is composed or measured again for it.
     BasicText(
         text,
-        modifier = modifier,
+        modifier = modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+            drawContent()
+            val at = 1200.dp.toPx() / 3 * x.value - 200.dp.toPx()
+            drawRect(
+                Brush.linearGradient(0f to Color.Transparent, 0.5f to C.text, 1f to Color.Transparent, start = Offset(at, 0f), end = Offset(at + 80.dp.toPx(), 0f)),
+                blendMode = BlendMode.SrcAtop,
+            )
+        },
         maxLines = 1,
         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         style = TextStyle(
             fontSize = T.snap(size),
             fontWeight = weight,
-            brush = Brush.linearGradient(
-                0f to C.faint, 0.1f to C.text, 0.2f to C.faint, 1f to C.faint,
-                start = androidx.compose.ui.geometry.Offset(-600f + 1200f * x, 0f),
-                end = androidx.compose.ui.geometry.Offset(600f + 1200f * x, 0f),
-            ),
+            color = C.faint,
         ),
     )
 }
 
 @Composable
 fun Spinner(size: Dp = 16.dp, color: Color = C.accentHi) {
-    val angle by rememberInfiniteTransition("spin").animateFloat(
+    val angle = rememberInfiniteTransition("spin").animateFloat(
         0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), "a",
     )
-    Icon(Lucide.Loader, color, size, Modifier.rotate(angle))
+    Icon(Lucide.Loader, color, size, Modifier.graphicsLayer { rotationZ = angle.value })
 }
 
 @Composable
@@ -178,10 +183,24 @@ fun DangerIconButton(icon: ImageVector, label: String, onClick: () -> Unit) {
     ) { Icon(icon, C.danger, 18.dp) }
 }
 
+private val LABELS = mapOf(
+    "chevron-left" to "Back", "x" to "Close", "ellipsis" to "More", "settings" to "Settings", "search" to "Search",
+    "copy" to "Copy", "check" to "Copied", "rotate-ccw" to "Answer again", "plus" to "Add", "phone" to "Call",
+    "trash-2" to "Delete", "trash" to "Delete", "pencil" to "Edit", "arrow-up" to "Send", "corner-down-left" to "Send",
+)
+
 @Composable
-fun IconButton(icon: ImageVector, onClick: () -> Unit, tint: Color = C.faint, size: Dp = 20.dp, modifier: Modifier = Modifier) {
+fun IconButton(
+    icon: ImageVector, onClick: () -> Unit, tint: Color = C.faint, size: Dp = 20.dp, modifier: Modifier = Modifier,
+    /** What a screen reader says; the icons that mean one thing everywhere have it by themselves. */
+    label: String? = LABELS[icon.name],
+    enabled: Boolean = true,
+) {
     // 48 dp: Android's comfortable size for a fingertip, whatever the icon's size.
-    Box(modifier.size(48.dp).clip(CircleShape).press(onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(
+        modifier.size(48.dp).clip(CircleShape).semantics { if (label != null) contentDescription = label }.press(enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
         Icon(icon, tint, size)
     }
 }

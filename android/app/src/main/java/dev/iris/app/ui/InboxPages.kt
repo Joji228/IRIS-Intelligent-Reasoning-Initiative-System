@@ -8,7 +8,6 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,12 +18,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,7 +72,7 @@ private fun ProblemCard(vm: IrisViewModel, p: Problem) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (agent != null) Orb(agent, 34.dp, mood = "sad")
+            if (agent != null) Orb(agent, 34.dp, mood = "sad", still = true)
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Txt(p.title.ifEmpty { "Something failed" }, 14.sp, C.text, FontWeight.SemiBold, Modifier.weight(1f), maxLines = 2)
@@ -144,9 +141,8 @@ fun NotificationsPage(vm: IrisViewModel, back: () -> Unit) {
                     Switch(on, { if (it) turnOn() else Push.disable(context) })
                 }
                 Hint(
-                    "I.R.I.S. keeps its own encrypted connection to your server while the app is closed, and tells you " +
-                        "about replies, questions, approvals and problems. No Google or other push service is involved. " +
-                        "Android shows a small \"I.R.I.S. notifications\" entry while it's on; long-press it to hide it.",
+                    "They come straight from your server, with no push service in between. Android shows a small " +
+                        "\"I.R.I.S. notifications\" entry while this is on; long-press it to hide it.",
                 )
                 AnimatedVisibility(on) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -177,7 +173,7 @@ fun NotificationsPage(vm: IrisViewModel, back: () -> Unit) {
                 Card {
                     CardTitle(
                         "Let it run in the background",
-                        "Samsung puts apps to sleep to save battery, which would cut the connection. In the screen that opens, go to Battery and choose Unrestricted so notifications arrive on time.",
+                        "Otherwise Android may put it to sleep and notifications come late. In the screen that opens, go to Battery and choose Unrestricted.",
                     )
                     // Opens the app's own settings page instead of asking directly
                     // (ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS): that needs the

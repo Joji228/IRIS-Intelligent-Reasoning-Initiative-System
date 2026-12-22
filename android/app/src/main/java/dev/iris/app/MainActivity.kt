@@ -10,7 +10,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,8 +29,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,7 +43,7 @@ import dev.iris.app.data.IrisViewModel
 import dev.iris.app.data.Push
 import dev.iris.app.data.Screen
 import dev.iris.app.ui.AgentEditScreen
-import dev.iris.app.ui.ApprovalCard
+import dev.iris.app.ui.ApprovalDock
 import dev.iris.app.ui.CallBackdropLayer
 import dev.iris.app.ui.CallScreen
 import dev.iris.app.ui.OnCallBar
@@ -52,10 +52,12 @@ import dev.iris.app.ui.ChatScreen
 import dev.iris.app.ui.ConnectionBar
 import dev.iris.app.ui.HomeScreen
 import dev.iris.app.ui.IrisTheme
+import dev.iris.app.ui.LocalOrbClock
 import dev.iris.app.ui.Motion
 import dev.iris.app.ui.OverlayHost
 import dev.iris.app.ui.ProvideOrbClock
 import dev.iris.app.ui.Overlays
+import dev.iris.app.ui.SearchScreen
 import dev.iris.app.ui.SettingsScreen
 import dev.iris.app.ui.SignInScreen
 import dev.iris.app.ui.Spinner
@@ -108,10 +110,11 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun App(vm: IrisViewModel) {
     val overlays = remember { Overlays() }
+    val clock = LocalOrbClock.current
     OverlayHost(overlays) {
         // Any touch wakes dozing orbs.
         Box(Modifier.fillMaxSize().background(C.bg).pointerInput(Unit) {
-            awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); vm.touched() } }
+            awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); vm.touched(); clock.touches.value++ } }
         }) {
             // The call's colored glow lives behind everything, so it reaches the screen's edges.
             CallBackdropLayer(vm)
@@ -142,6 +145,13 @@ private fun Main(vm: IrisViewModel) {
             if (vm.conn == Conn.Starting && vm.agents.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Spinner(24.dp, C.faint) }
             } else {
+                // A screen under another one keeps its place (how far it was scrolled) until it's left.
+                val places = rememberSaveableStateHolder()
+                val kept = remember { mutableSetOf<Screen>() }
+                LaunchedEffect(vm.stack.toList()) {
+                    kept.filter { it !in vm.stack }.forEach { places.removeState(it.toString()); kept -= it }
+                    kept += vm.stack
+                }
                 // Each screen with how deep it is, so the slide goes the right way.
                 AnimatedContent(
                     vm.screen to vm.stack.size,
@@ -162,33 +172,22 @@ private fun Main(vm: IrisViewModel) {
                     label = "screens",
                 ) { (screen, _) ->
                     // The call screen is see-through: the glow behind the window shows through it.
-                    Box(Modifier.fillMaxSize().background(if (screen is Screen.Call) androidx.compose.ui.graphics.Color.Transparent else C.bg)) {
+                    places.SaveableStateProvider(screen.toString()) { Box(Modifier.fillMaxSize().background(if (screen is Screen.Call) androidx.compose.ui.graphics.Color.Transparent else C.bg)) {
                         when (screen) {
                             Screen.Home -> HomeScreen(vm)
+                            Screen.Search -> SearchScreen(vm)
                             is Screen.Chat -> vm.agent(screen.agentId)?.let { ChatScreen(vm, it) }
                             is Screen.Settings -> SettingsScreen(vm, screen.page)
                             is Screen.AgentEdit -> vm.agent(screen.agentId)?.let { AgentEditScreen(vm, it) }
                             is Screen.Call -> vm.agent(screen.agentId)?.let { CallScreen(vm, it) }
                         }
-                    }
+                    } }
                 }
             }
-            ApprovalBanner(vm, Modifier.align(Alignment.TopCenter))
         }
-    }
-}
-
-/** An approval from a chat that isn't open pops in at the top. */
-@Composable
-private fun ApprovalBanner(vm: IrisViewModel, modifier: Modifier) {
-    val current = (vm.screen as? Screen.Chat)?.agentId
-    val elsewhere = vm.pendingApprovals.firstOrNull { current != null && it.agentId != current }
-    AnimatedVisibility(
-        elsewhere != null,
-        modifier.padding(10.dp),
-        enter = slideInVertically() + fadeIn(),
-        exit = slideOutVertically() + fadeOut(),
-    ) {
-        elsewhere?.let { Box(Modifier.background(C.bg, RoundedCornerShape(18.dp))) { ApprovalCard(vm, it) } }
+        // A step that waits for you, on every screen (a chat has it above its message box,
+        // a call shows its own).
+        val screen = vm.screen
+        if (screen !is Screen.Chat && screen !is Screen.Call) ApprovalDock(vm, null)
     }
 }

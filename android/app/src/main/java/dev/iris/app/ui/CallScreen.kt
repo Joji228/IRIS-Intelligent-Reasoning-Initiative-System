@@ -1,5 +1,7 @@
 package dev.iris.app.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -129,7 +131,7 @@ fun CallScreen(vm: IrisViewModel, agent: Agent) {
         trouble = trouble,
         working = working,
         waiting = waiting,
-        thinkingText = if (working) vm.detailOf(agent.id).ifEmpty { vm.statusLine(agent.id) } else "Thinking…",
+        thinkingText = if (working) vm.statusLine(agent.id) else "Thinking…",
         elapsedSeconds = (now - call.startedAt) / 1000,
         canStop = working || speaking,
         orb = { size -> Orb(agent, size, working = working && phase != CallPhase.Speaking, waiting = waiting, activity = vm.activityOf(agent.id)) },
@@ -579,10 +581,8 @@ fun CallButton(vm: IrisViewModel, agent: Agent) {
         if (granted) vm.startCall(agent) else vm.showToast("Calls need the microphone. Allow it for I.R.I.S. in Android's settings.")
     }
     // A soft violet disc, so the call button is easy to find; green with a beating dot on a call.
-    val beat by rememberInfiniteTransition("call-dot").animateFloat(0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), "dot")
     Box(
-        Modifier.size(38.dp)
-            .background(if (onThisCall) C.success.copy(alpha = 0.16f) else C.accentSoft, CircleShape)
+        Modifier.size(48.dp).semantics { contentDescription = if (onThisCall) "Back to the call" else "Call ${agent.name}" }
             .press {
                 when {
                     onThisCall -> vm.open(Screen.Call(agent.id))
@@ -602,9 +602,11 @@ fun CallButton(vm: IrisViewModel, agent: Agent) {
             },
         contentAlignment = Alignment.Center,
     ) {
+        Box(Modifier.size(38.dp).background(if (onThisCall) C.success.copy(alpha = 0.16f) else C.accentSoft, CircleShape))
         Icon(Lucide.Phone, if (onThisCall) C.success else C.accentHi, 19.dp)
         if (onThisCall) {
-            Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(8.dp).alpha(beat).background(C.success, CircleShape))
+            val beat by rememberInfiniteTransition("call-dot").animateFloat(0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), "dot")
+            Box(Modifier.align(Alignment.TopEnd).padding(12.dp).size(8.dp).alpha(beat).background(C.success, CircleShape))
         }
     }
 }
@@ -630,7 +632,7 @@ fun OnCallBar(vm: IrisViewModel) {
             .background(C.success.copy(alpha = 0.14f), RoundedCornerShape(50))
             .border(1.dp, C.success.copy(alpha = 0.4f), RoundedCornerShape(50))
             .press { vm.open(Screen.Call(call.agent.id)) }
-            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -638,7 +640,7 @@ fun OnCallBar(vm: IrisViewModel) {
         Txt("On a call with ${call.agent.name}", 14.sp, C.text, FontWeight.Medium, Modifier.weight(1f), maxLines = 1)
         Txt(timer((now - call.startedAt) / 1000), 13.sp, C.success, mono = true)
         Box(
-            Modifier.size(34.dp).background(C.danger, CircleShape).press { vm.endCall() },
+            Modifier.size(48.dp).press { vm.endCall() }.semantics { contentDescription = "End the call" }.padding(6.dp).background(C.danger, CircleShape),
             contentAlignment = Alignment.Center,
         ) { Icon(Lucide.Phone, Color.White, 16.dp, Modifier.rotate(135f)) }
     }

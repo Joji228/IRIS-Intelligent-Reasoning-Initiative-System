@@ -45,8 +45,20 @@ class IrisApi(val link: LinkConnection) {
     suspend fun defaultModel(): DefaultModel? = call("GET", "/v1/settings/model")?.let { irisJson.decodeFromJsonElement(it) }
     suspend fun balance(providerId: String): Balance = get("/v1/providers/$providerId/balance")
 
-    /** An agent's one chat (created on first use). */
-    suspend fun chat(agentId: String): ThreadDetail = get("/v1/agents/$agentId/chat")
+    /**
+     * An agent's one chat (created on first use): its [last] messages, or those just before the
+     * message [before]. (An older engine sends the whole chat.)
+     */
+    suspend fun chat(agentId: String, last: Int, before: String? = null): ThreadDetail =
+        get("/v1/agents/$agentId/chat?last=$last" + if (before != null) "&before=$before" else "")
+    /** One message with its steps' outputs in full (a chat's long ones come shortened). */
+    suspend fun message(id: String): Message = get("/v1/messages/$id")
+    /** Changes the user's latest message; the agent answers it again. */
+    suspend fun editMessage(threadId: String, messageId: String, content: String): Posted =
+        send("POST", "/v1/threads/$threadId/messages/$messageId/edit", buildJsonObject { put("content", content) })
+    /** Full-text search over every chat ([agentId] "" = all agents). */
+    suspend fun searchChats(q: String, agentId: String = ""): List<SearchHit> =
+        get("/v1/search?q=${java.net.URLEncoder.encode(q, "UTF-8")}&agent_id=$agentId&limit=30")
     suspend fun clearChat(agentId: String): ThreadDetail = send("POST", "/v1/agents/$agentId/chat/clear")
     suspend fun compactChat(agentId: String): ThreadDetail = send("POST", "/v1/agents/$agentId/chat/compact")
 

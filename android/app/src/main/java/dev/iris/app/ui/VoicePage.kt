@@ -208,10 +208,10 @@ fun VoicePage(vm: IrisViewModel, back: () -> Unit) {
         }
     }
 
-    Page("Voice & calls", back, subtitle = "Speech, voices, calls") {
+    Page("Voice & calls", back) {
         item {
             Card(accent = true) {
-                CardTitle("Speech to text", "Your voice becomes text on your server, using Groq's free Whisper.")
+                CardTitle("Speech to text", "Your voice goes through your server to Groq, which turns it into text for free, up to 2,000 spoken turns a day.")
                 val s = status
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     when {
@@ -230,14 +230,13 @@ fun VoicePage(vm: IrisViewModel, back: () -> Unit) {
                 if (s?.available == true) {
                     val l = s.limits
                     if (l != null && l.limit > 0) AllowanceMeter(l)
-                    else Hint("How many spoken turns you have left today shows here after your first one. Try the button at the bottom.")
+                    else Hint("How many turns are left today shows here after your first one.")
                 }
-                Hint("Your voice clips go through your server to Groq to be turned into text. Groq's free plan allows up to 2,000 spoken turns a day.")
                 Column {
                     Label("What you speak")
-                    Chips(listOf("" to "English + Greek", "el" to "Ελληνικά", "en" to "English"), settings.language) { v -> change { it.copy(language = v) } }
+                    Segmented(listOf("" to "Both", "el" to "Ελληνικά", "en" to "English"), settings.language, fill = true) { v -> change { it.copy(language = v) } }
                     Box(Modifier.padding(top = 8.dp)) {
-                        Hint("Calls understand English and Greek only. \"English + Greek\" picks the right one for each thing you say; pick one language if it ever gets confused.")
+                        Hint("Both picks the right one each time you speak. Choose one if it gets confused.")
                     }
                 }
             }
@@ -245,7 +244,7 @@ fun VoicePage(vm: IrisViewModel, back: () -> Unit) {
 
         item {
             Card {
-                CardTitle("Voices", "The phone speaks the replies with its own voices. Nothing is downloaded by I.R.I.S.")
+                CardTitle("Voices", "Replies are read with this phone's own voices.")
                 for ((lang, name) in LANGUAGES) {
                     val availability = remember(engineReady, refresh) { speaker.availability(lang) }
                     val voices = remember(engineReady, refresh) { speaker.voices(lang) }
@@ -305,11 +304,11 @@ fun VoicePage(vm: IrisViewModel, back: () -> Unit) {
                 }
                 Column {
                     Label("Speed")
-                    Chips(listOf("slow" to "Slower", "normal" to "Normal", "fast" to "Faster"), settings.speed) { v -> change { it.copy(speed = v) } }
+                    Segmented(listOf("slow" to "Slower", "normal" to "Normal", "fast" to "Faster"), settings.speed, fill = true) { v -> change { it.copy(speed = v) } }
                 }
                 Divider()
-                Hint("A reply is read sentence by sentence, each in the right language. This test streams a mixed Greek and English paragraph the way a reply arrives; the part after [details] stays silent.")
-                TestButton(idle = "Test a mixed paragraph", active = testing == "mixed", enabled = engineReady) {
+                Hint("Each sentence is read in its own language. Details stay silent.")
+                TestButton(idle = "Test both together", active = testing == "mixed", enabled = engineReady) {
                     if (testing == "mixed") {
                         speaker.stop()
                         testing = null
@@ -336,10 +335,7 @@ fun VoicePage(vm: IrisViewModel, back: () -> Unit) {
                 SwitchRow("Start on loudspeaker", "Otherwise calls start on the earpiece.", settings.loudspeaker, onChange = { v -> change { it.copy(loudspeaker = v) } })
                 Column {
                     Label("Wait before answering")
-                    Chips(
-                        listOf("short" to "Short · 0.5 s", "normal" to "Normal · 0.8 s", "long" to "Long · 1.2 s"),
-                        settings.wait,
-                    ) { v -> change { it.copy(wait = v) } }
+                    Segmented(listOf("short" to "0.5 s", "normal" to "0.8 s", "long" to "1.2 s"), settings.wait, fill = true) { v -> change { it.copy(wait = v) } }
                     Box(Modifier.padding(top = 8.dp)) { Hint("How long you stay quiet before your turn counts as finished.") }
                 }
             }
@@ -347,7 +343,7 @@ fun VoicePage(vm: IrisViewModel, back: () -> Unit) {
 
         item {
             Card {
-                CardTitle("Try it", "Hold the button and speak, up to 15 seconds. It tests the whole way: phone, relay, server and Groq.")
+                CardTitle("Try it", "Hold the button and speak, up to 15 seconds.")
                 val ready = status?.available == true
                 val bg by animateColorAsState(if (held) C.danger else if (ready) C.accent else C.lineStrong, label = "mic")
                 Box(

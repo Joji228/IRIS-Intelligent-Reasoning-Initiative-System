@@ -184,9 +184,9 @@ fun UsageChart(data: UsageDaily, mode: String) {
         }
         val p = data.prices
         Hint(
-            "${(data.cacheRate * 100).toInt()}% of input came from DeepSeek's cache, which costs a fraction of new input. " +
-                (if (p != null) "Prices for ${p.model}: \$${p.cached} cached / \$${p.input} new input / \$${p.output} output per 1M tokens at peak hours (01–04 and 06–10 UTC on weekdays), half the rest of the time. " else "") +
-                "Amounts marked ≈ include days from before the cache split was recorded. Your DeepSeek balance is the final word.",
+            "${(data.cacheRate * 100).toInt()}% of what agents read came from DeepSeek's cache, which costs far less." +
+                (if (p != null) " Outside peak hours (01–04 and 06–10 UTC on weekdays) everything is half price." else "") +
+                " Your DeepSeek balance is the final word.",
         )
     }
 }

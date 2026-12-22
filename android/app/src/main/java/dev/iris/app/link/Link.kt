@@ -4,13 +4,15 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
@@ -61,18 +63,59 @@ class LinkException(val kind: Kind, message: String) : Exception(message) {
 
 private val json = Json { ignoreUnknownKeys = true }
 
+private const val LOST = "connection lost"
+
+/** How long a line may stay quiet, and how long to wait for a sign of life (ms; the same as the web app's link.ts). */
+data class LinkTimes(
+    /** Nothing heard for this long: worth a look when the user comes back. */
+    val quiet: Long = 3_000,
+    /** Longer than two pings: the phone was asleep. */
+    val longQuiet: Long = 45_000,
+    /** So long that the line is surely gone. */
+    val deadQuiet: Long = 100_000,
+    /** Asked "are you there?", and not a single byte came in for this long: the line is dead. */
+    val probe: Long = 3_000,
+    /** Bytes do come in (something big, slowly), but still no answer. */
+    val probeMost: Long = 20_000,
+    /** A request nobody has answered for this long: is the line still there? */
+    val late: Long = 2_500,
+    /** An attempt to connect younger than this is left alone. */
+    val freshTry: Long = 3_000,
+    /** A connection that lasted this long comes back at once when it drops. */
+    val steady: Long = 30_000,
+    val firstRetry: Long = 1_000,
+    val longestRetry: Long = 15_000,
+    val signIn: Long = 20_000,
+    /** How long a request waits for the link to be back. */
+    val patience: Long = 20_000,
+)
+
+/** Time that goes on while the phone sleeps, and that setting the clock doesn't change. */
+private fun awake() = android.os.SystemClock.elapsedRealtime()
+
+/** What this app has received since the phone started. */
+private fun received() = android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid())
+
 /** One sealed session (a fresh one after every reconnect). */
 class LinkSession private constructor(
     private val ws: WebSocket,
     private val sendKey: ByteArray,
     private val recvKey: ByteArray,
+    private val now: () -> Long,
 ) {
     private var sent = 0L
     private var received = 0L
     private val waiters = ConcurrentHashMap<Int, CompletableDeferred<LinkResponse>>()
     private val nextId = AtomicInteger()
     @Volatile private var pendingSignIn: CompletableDeferred<JsonObject>? = null
-    @Volatile var lastPong = System.currentTimeMillis()
+    /** When anything last came in: any message is a sign of life, not only an answer to a ping. */
+    @Volatile var heard = now()
+        private set
+    /** Counts what came in, for whoever waits for a sign of life. */
+    private val beats = MutableStateFlow(0L)
+    /** Something came in since the last ping. */
+    @Volatile var answered = true
+        private set
     @Volatile var onEvent: (JsonObject) -> Unit = {}
 
     /** Completes when the socket is gone. */
@@ -100,6 +143,9 @@ class LinkSession private constructor(
             close()
             return
         }
+        heard = now()
+        answered = true
+        beats.value++
         when (msg["t"]?.jsonPrimitive?.content) {
             "res" -> {
                 val id = msg["id"]?.jsonPrimitive?.int ?: return
@@ -113,7 +159,6 @@ class LinkSession private constructor(
                 )
             }
             "ev" -> msg["e"]?.jsonObject?.let { onEvent(it) }
-            "pong" -> lastPong = System.currentTimeMillis()
             // This device was removed on the server: hang up now. The reconnect signs in
             // again, is refused, and sends the app back to its sign-in screen with the reason.
             "revoked" -> close()
@@ -121,10 +166,37 @@ class LinkSession private constructor(
         }
     }
 
+    /** Asks the engine for a sign of life. */
+    fun ping() {
+        answered = false
+        send(buildJsonObject { put("t", "ping") })
+    }
+
+    /**
+     * Whether anything comes back: Android can call a line open long after it died. It waits
+     * [quiet] ms, and longer (up to [most]) only while [bytes], what the app has received so
+     * far, still grows: then something big is on its way and the answer comes after it.
+     */
+    suspend fun alive(quiet: Long, most: Long, bytes: () -> Long): Boolean {
+        if (!isOpen) return false
+        val before = beats.value
+        val end = now() + most
+        ping()
+        while (true) {
+            val had = bytes()
+            withTimeoutOrNull(quiet) { beats.first { it != before } }
+            if (!isOpen || beats.value != before) break
+            if (bytes() <= had || now() >= end) return false
+        }
+        return isOpen
+    }
+
     /** Signs in; returns `signed_in` (with `device` and maybe `token`) or `error`. */
-    suspend fun signIn(msg: SignIn): JsonObject {
+    suspend fun signIn(msg: SignIn, within: Long = 20_000): JsonObject {
+        val lost = buildJsonObject { put("t", "error"); put("error", LOST) }
         val waiter = CompletableDeferred<JsonObject>()
         pendingSignIn = waiter
+        if (!isOpen) return lost
         send(
             buildJsonObject {
                 when (msg) {
@@ -136,22 +208,26 @@ class LinkSession private constructor(
                 }
             },
         )
-        return withTimeoutOrNull(20_000) { waiter.await() }
-            ?: buildJsonObject { put("t", "error"); put("error", "connection lost") }
+        return withTimeoutOrNull(within) { waiter.await() } ?: lost
     }
 
     suspend fun request(method: String, path: String, body: JsonElement?): LinkResponse {
         val id = nextId.incrementAndGet()
         val waiter = CompletableDeferred<LinkResponse>()
         waiters[id] = waiter
+        // (It may have dropped just now, before this one was in the list.)
+        if (!isOpen) return LinkResponse(0, LOST).also { waiters.remove(id) }
         send(
             buildJsonObject {
                 put("t", "req"); put("id", id); put("method", method); put("path", path)
                 put("body", body ?: JsonNull)
             },
         )
-        return withTimeoutOrNull(150_000) { waiter.await() }
-            ?: LinkResponse(0, "no answer").also { waiters.remove(id) }
+        try {
+            return withTimeoutOrNull(150_000) { waiter.await() } ?: LinkResponse(0, "no answer")
+        } finally {
+            waiters.remove(id)
+        }
     }
 
     fun close() {
@@ -159,25 +235,34 @@ class LinkSession private constructor(
         abort()
     }
 
+    /** Drops a dead line without a goodbye: waiting for the far end to agree takes a minute. */
+    fun cancel() {
+        ws.cancel()
+        abort()
+    }
+
     /** Fails everything still waiting (the connection dropped). */
     private fun abort() {
         closed.complete(Unit)
-        for (w in waiters.values) w.complete(LinkResponse(0, "connection lost"))
+        for (w in waiters.values) w.complete(LinkResponse(0, LOST))
         waiters.clear()
-        pendingSignIn?.complete(buildJsonObject { put("t", "error"); put("error", "connection lost") })
+        pendingSignIn?.complete(buildJsonObject { put("t", "error"); put("error", LOST) })
         pendingSignIn = null
+        beats.value++
     }
 
     companion object {
         /** Opens the socket and does the handshake with the engine `key`. */
         suspend fun open(
-            http: OkHttpClient,
+            http: WebSocket.Factory,
             relay: String,
             key: String,
+            now: () -> Long = ::awake,
             onRelay: (String) -> Unit,
         ): LinkSession {
             val opened = CompletableDeferred<Unit>()
             val first = CompletableDeferred<String>()
+            val gone = CompletableDeferred<Unit>()
             var session: LinkSession? = null
             val listener = object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -207,6 +292,7 @@ class LinkSession private constructor(
 
                 private fun gone() {
                     val err = LinkException(LinkException.Kind.RelayUnreachable, "offline")
+                    gone.complete(Unit)
                     opened.completeExceptionally(err)
                     first.completeExceptionally(err)
                     session?.abort()
@@ -226,7 +312,11 @@ class LinkSession private constructor(
                 val ikm = LinkCrypto.ecdh(mine.private, LinkCrypto.publicFromRaw(LinkCrypto.unb64(key))) +
                     LinkCrypto.ecdh(mine.private, LinkCrypto.publicFromRaw(eph))
                 val okm = LinkCrypto.hkdf(ikm, "iris-link-v1".toByteArray(), myPub + eph, 64)
-                return LinkSession(ws, okm.copyOfRange(0, 32), okm.copyOfRange(32, 64)).also { session = it }
+                return LinkSession(ws, okm.copyOfRange(0, 32), okm.copyOfRange(32, 64), now).also {
+                    session = it
+                    // It dropped during the handshake.
+                    if (first.isCompleted && gone.isCompleted) throw LinkException(LinkException.Kind.RelayUnreachable, "offline")
+                }
             } catch (e: Exception) {
                 ws.cancel()
                 throw if (e is kotlinx.coroutines.TimeoutCancellationException) {
@@ -289,6 +379,10 @@ suspend fun requestOnce(creds: LinkCredentials, method: String, path: String, bo
 /**
  * A lasting connection: reconnects by itself (new handshake, sign-in with the token),
  * and calls [onOpen] after every (re)connect so the app can refetch.
+ *
+ * A socket can say it's open long after its line died (the phone slept, or went from Wi-Fi to
+ * mobile), so nobody here trusts it blindly: a line that was quiet has to prove itself when the
+ * user is back ([nudge]) and before anything is written.
  */
 class LinkConnection(
     val creds: LinkCredentials,
@@ -299,6 +393,10 @@ class LinkConnection(
     private val onSignedOut: (String) -> Unit,
     /** Keep-alive interval: 20 s on screen; the background service pings less often. */
     private val pingEvery: Long = 20_000,
+    private val http: WebSocket.Factory = linkHttp,
+    private val times: LinkTimes = LinkTimes(),
+    private val now: () -> Long = ::awake,
+    private val bytes: () -> Long = ::received,
 ) {
     private val _state = MutableStateFlow(LinkState.Connecting)
     val state: StateFlow<LinkState> = _state
@@ -306,33 +404,51 @@ class LinkConnection(
     @Volatile private var session: LinkSession? = null
     @Volatile private var closed = false
     private var loop: Job? = null
-    private val nudges = Channel<Unit>(Channel.CONFLATED)
+
+    /** An attempt to connect is under way, since [tried]. */
+    @Volatile private var connecting = false
+    @Volatile private var tried = 0L
 
     fun start() {
-        if (loop?.isActive == true || closed) return
-        loop = scope.launch(Dispatchers.IO) { run() }
+        if (loop?.isActive != true) restart()
+    }
+
+    /** Starts connecting from the beginning, at once, whatever was going on. */
+    @Synchronized
+    private fun restart() {
+        if (closed) return
+        val old = loop
+        tried = now()
+        connecting = true
+        loop = scope.launch(Dispatchers.IO) {
+            old?.cancel()
+            old?.join()
+            run()
+        }
     }
 
     private suspend fun run() {
-        var backoff = 1000L
+        var backoff = times.firstRetry
         while (scope.isActive && !closed) {
             if (_state.value == LinkState.Online) _state.value = LinkState.Connecting
-            var quick = false
+            var wait = -1L
+            tried = now()
+            connecting = true
+            var s: LinkSession? = null
             try {
-                val s = LinkSession.open(linkHttp, creds.relay, creds.key) { r ->
+                s = LinkSession.open(http, creds.relay, creds.key, now) { r ->
                     if (r == "offline") {
                         _state.value = LinkState.ServerOffline
                     } else if (r == "online") {
                         // The server reconnected to the relay: its old sessions are gone.
-                        quick = true
+                        wait = 200
                         session?.close()
                     }
                 }
-                val res = s.signIn(SignIn.Auth(creds.token))
+                val res = s.signIn(SignIn.Auth(creds.token), times.signIn)
                 if (res["t"]?.jsonPrimitive?.content == "error") {
-                    s.close()
                     val error = res["error"]?.jsonPrimitive?.content ?: "signed out"
-                    if (error != "connection lost") {
+                    if (error != LOST) {
                         closed = true
                         onSignedOut(error)
                         return
@@ -341,62 +457,123 @@ class LinkConnection(
                 }
                 s.onEvent = onEvent
                 session = s
-                backoff = 1000L
+                connecting = false
+                backoff = times.firstRetry
+                val since = now()
                 _state.value = LinkState.Online
                 onOpen()
-                // Keep-alive, and a way to notice a session the engine has forgotten.
-                val pinger = scope.launch(Dispatchers.IO) {
-                    while (isActive) {
-                        delay(pingEvery)
-                        if (System.currentTimeMillis() - s.lastPong > pingEvery * 5 / 2) s.close()
-                        else runCatching { s.send(buildJsonObject { put("t", "ping") }) }
-                    }
+                coroutineScope {
+                    val pinger = launch { keepAlive(s) }
+                    s.closed.await()
+                    pinger.cancel()
                 }
-                s.closed.await()
-                pinger.cancel()
+                // One that lasted comes back right away; one that keeps dropping waits a little longer each time.
+                if (wait < 0 && (hungUp === s || now() - since > times.steady)) wait = if (hungUp === s) 0 else 100
             } catch (e: LinkException) {
                 _state.value = if (e.kind == LinkException.Kind.ServerOffline) LinkState.ServerOffline else LinkState.Offline
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
                 _state.value = LinkState.Offline
+            } finally {
+                session = null
+                connecting = false
+                withContext(NonCancellable) { s?.cancel() }
             }
-            session = null
             if (closed) break
             if (_state.value == LinkState.Online) _state.value = LinkState.Connecting
-            withTimeoutOrNull(if (quick) 200 else backoff) { nudges.receive() }
-            backoff = minOf(backoff * 2, 15_000)
+            delay(if (wait >= 0) wait else backoff)
+            backoff = minOf(backoff * 2, times.longestRetry)
         }
     }
 
-    /** Reconnects now (e.g. the app came back to the front). */
-    fun nudge() {
+    /**
+     * Pings, and notices a line that died. It counts pings that nothing came back from, not
+     * seconds: a sleeping phone sends none, which is no reason to hang up on its own.
+     */
+    private suspend fun keepAlive(s: LinkSession) {
+        var missed = 0
+        while (true) {
+            delay(pingEvery)
+            if (now() - s.heard > maxOf(times.longQuiet, pingEvery * 2) && missed == 0) {
+                // It slept: ask, and don't wait a whole round for the answer.
+                if (!check(s)) return
+                continue
+            }
+            missed = if (s.answered) 0 else missed + 1
+            if (missed >= 2) return hangUp(s)
+            s.ping()
+        }
+    }
+
+    /** The session given up on because its line was dead. */
+    @Volatile private var hungUp: LinkSession? = null
+
+    /** The line is dead: starts over at once. */
+    private fun hangUp(s: LinkSession) {
+        if (session !== s) return
+        hungUp = s
+        if (_state.value == LinkState.Online) _state.value = LinkState.Connecting
+        s.cancel()
+    }
+
+    /** Makes sure the line really works; if it doesn't, starts over. */
+    private suspend fun check(s: LinkSession): Boolean = s.alive(times.probe, times.probeMost, bytes).also { if (!it) hangUp(s) }
+
+    /**
+     * The user is back (the app is on screen again), or the phone is on another network
+     * ([moved]): a line that was quiet has to prove itself, and one that is down is tried
+     * right away.
+     */
+    fun nudge(moved: Boolean = false) {
         if (closed) return
-        if (session?.isOpen != true) nudges.trySend(Unit)
-        start()
+        val s = session
+        if (s != null && s.isOpen) {
+            val quiet = now() - s.heard
+            when {
+                quiet > times.deadQuiet -> hangUp(s)
+                moved || quiet > times.quiet -> scope.launch(Dispatchers.IO) { check(s) }
+            }
+        } else if (!connecting || moved || now() - tried > times.freshTry) {
+            restart()
+        }
     }
 
     /** A request; while the link is reconnecting it waits (up to 20 s) for it. */
     suspend fun request(method: String, path: String, body: JsonElement? = null): LinkResponse {
-        val deadline = System.currentTimeMillis() + 20_000
+        var deadline = now() + times.patience
+        var lost = 0
         while (true) {
             if (closed) return LinkResponse(0, "signed out")
             val s = session
             if (_state.value == LinkState.Online && s != null && s.isOpen) {
-                val res = s.request(method, path, body)
+                // Something to do after a long silence: first make sure it arrives. A read is
+                // simply asked again, but a message must not get lost (or be sent twice).
+                if (method != "GET" && now() - s.heard > times.longQuiet && !check(s)) continue
+                val res = coroutineScope {
+                    val asked = now()
+                    val watch = launch {
+                        delay(times.late)
+                        if (s.heard < asked) check(s)
+                    }
+                    s.request(method, path, body).also { watch.cancel() }
+                }
                 // This device was revoked: reconnecting runs the sign-in again, which
                 // fails and sends the app back to its sign-in screen.
-                if (res.status == 401) s.close()
+                if (res.status == 401) hangUp(s)
                 // Lost mid-request: a read is retried once the link is back (a write may
                 // already have happened, so it isn't).
-                if (res.status != 0 || method != "GET" || System.currentTimeMillis() > deadline) return res
-            } else if (System.currentTimeMillis() > deadline) {
-                return LinkResponse(0, "Can't reach the I.R.I.S. engine")
+                if (res.status != 0 || method != "GET" || ++lost > 2) return res
+                // (Noticing that took a while; the wait for the link starts now.)
+                deadline = now() + times.patience
+            } else if (now() > deadline) {
+                return LinkResponse(0, UNREACHABLE)
             }
             start()
-            withTimeoutOrNull(maxOf(0, deadline - System.currentTimeMillis())) {
+            withTimeoutOrNull(maxOf(0, deadline - now())) {
                 _state.first { it == LinkState.Online }
-                delay(50)
+                // (Online is said a moment before or after the session changes hands.)
+                delay(20)
             }
         }
     }
@@ -405,6 +582,11 @@ class LinkConnection(
         closed = true
         loop?.cancel()
         session?.close()
+    }
+
+    companion object {
+        /** Nothing was sent: the link never came back in time. */
+        const val UNREACHABLE = "Can't reach the I.R.I.S. engine"
     }
 }
 

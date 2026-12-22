@@ -37,49 +37,46 @@ import dev.iris.app.data.SearchStatus
 import dev.iris.app.data.formatTokens
 import dev.iris.app.data.modelName
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
-/**
- * The sections in groups, with the desktop's names and order (Settings.svelte). The phone has
- * Notifications where the desktop has Appearance (the phone follows its own light/dark setting).
- */
+/** The sections in the desktop's three groups (Settings.svelte), each saying what's behind it. */
 private data class Section(val id: String, val title: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val hint: String)
 
 private val GROUPS = listOf(
-    "Assistant" to listOf(
-        Section("models", "Models", Lucide.Cpu, "Default, thinking, chat length, fallback"),
-        Section("providers", "AI providers", Lucide.Server, "AI services and their keys"),
-        Section("responses", "Personality & memory", Lucide.MessageText, "Tone and what they know of you"),
-        Section("voice", "Voice & calls", Lucide.Mic, "Speech, voices, calls"),
-        Section("search", "Web search", Lucide.Search, "Which search engine agents use"),
+    "General" to listOf(
+        Section("responses", "Personality & memory", Lucide.MessageText, "How they talk, what they know of you"),
+        Section("voice", "Voice & calls", Lucide.Mic, "Speech, voices, language"),
+        Section("notifications", "Notifications", Lucide.Bell, "What this phone tells you about"),
     ),
-    "Automation" to listOf(
+    "Agents" to listOf(
+        Section("models", "Models & providers", Lucide.Cpu, "Model, thinking, long chats"),
+        Section("approvals", "Approvals & activity", Lucide.ShieldCheck, "What runs without asking you"),
+        Section("search", "Web & services", Lucide.Plug, "Search, connections, logins"),
         Section("routines", "Routines", Lucide.Calendar, "What agents do on a schedule"),
         Section("skills", "Skills", Lucide.BookOpen, "How-tos the team saved"),
-        Section("connections", "Connected services", Lucide.Plug, "Email, issues and more (MCP)"),
-        Section("accounts", "Saved logins", Lucide.KeyRound, "Website logins agents may use"),
     ),
-    "Safety & usage" to listOf(
-        Section("approvals", "Approvals", Lucide.ShieldCheck, "When agents act on their own"),
-        Section("limits", "Usage & limits", Lucide.Gauge, "Tokens and cost per day, caps"),
-        Section("activity", "Activity log", Lucide.Activity, "Every tool the agents used"),
-    ),
-    "Devices" to listOf(
-        Section("devices", "Paired devices", Lucide.Smartphone, "Phones and browsers"),
-        Section("remote", "Remote access", Lucide.Globe, "The relay link, pairing a device"),
-        Section("notifications", "Notifications", Lucide.Bell, "What this phone is told about"),
-    ),
-    "About" to listOf(
+    "Server" to listOf(
+        Section("limits", "Usage & limits", Lucide.Gauge, "Tokens, cost, caps"),
+        Section("devices", "Devices & remote access", Lucide.Smartphone, "Paired devices, adding one"),
         Section("about", "About & updates", Lucide.Info, "Version, updates, unpairing"),
     ),
 )
+
+/** Ways on from a page to the ones that belong to it. */
+@Composable
+fun Links(vm: IrisViewModel, vararg links: Triple<String, String, androidx.compose.ui.graphics.vector.ImageVector>) = Card(padding = false) {
+    Column {
+        links.forEachIndexed { i, (id, title, icon) ->
+            if (i > 0) Divider(inset = true)
+            NavRow(icon, title) { vm.open(Screen.Settings(id)) }
+        }
+    }
+}
 
 @Composable
 fun SettingsScreen(vm: IrisViewModel, page: String?) {
     val back = { vm.back(); Unit }
     when (page) {
-        null -> Page("Settings", back, subtitle = "On your server · changes apply right away", state = vm.settingsScroll) {
+        null -> Page("Settings", back, state = vm.settingsScroll) {
             GROUPS.forEachIndexed { gi, (title, sections) ->
                 item(key = title) {
                     Column(Modifier.appearIn(gi), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -89,6 +86,13 @@ fun SettingsScreen(vm: IrisViewModel, page: String?) {
                                 sections.forEachIndexed { i, s ->
                                     if (i > 0) Divider(inset = true)
                                     NavRow(s.icon, s.title, s.hint) { vm.open(Screen.Settings(s.id)) }
+                                }
+                                if (gi == 0) {
+                                    Divider(inset = true)
+                                    Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+                                        RowIcon(Lucide.Brain)
+                                        SwitchRow("Show full thinking", "In chats, not just one line", vm.fullThinking, vm::showFullThinking)
+                                    }
                                 }
                             }
                         }
@@ -138,10 +142,10 @@ private fun ModelsPage(vm: IrisViewModel, back: () -> Unit) {
         } else chooseModel(provider)
     }
 
-    Page("Models", back) {
+    Page("Models & providers", back) {
         item {
             Card(accent = true) {
-                CardTitle("Default model", "Every agent uses this model unless you give it its own (in the agent's settings).")
+                CardTitle("Default model", "For every agent that has no model of its own.")
                 SelectField(null, dm?.let { "${modelName(it.model)} · ${it.providerName}" } ?: "Loading…", onClick = {
                     if (dm != null) pickModel("Model for every agent", dm.provider, dm.model) { p, m ->
                         scope.launch { vm.setDefaultModel(p, m) }
@@ -154,7 +158,7 @@ private fun ModelsPage(vm: IrisViewModel, back: () -> Unit) {
                         reasoning = level
                         scope.launch { vm.attempt { putReasoning(level) }?.let { reasoning = it.effort; vm.reasoningDefault = it.effort } }
                     })
-                    Hint("How hard all agents think, including Iris. Higher levels answer more carefully but are slower and use more tokens.")
+                    Hint("More thinking gives more careful answers, but is slower and costs more.")
                 }
             }
         }
@@ -163,8 +167,8 @@ private fun ModelsPage(vm: IrisViewModel, back: () -> Unit) {
             LaunchedEffect(Unit) { vm.attempt { compaction() }?.let { vm.compaction = it } }
             Card {
                 CardTitle(
-                    "Chat length before compacting",
-                    "When a chat gets this long, older messages become a summary (nothing is deleted). Every step an agent takes sends the whole chat again, so longer chats cost more per step and are slower.",
+                    "Summarize long chats",
+                    "Past this many tokens, older messages become a summary. Nothing is deleted. Longer chats are slower and cost more.",
                 )
                 val c = vm.compaction
                 if (c == null) Hint("Loading… (needs the server's newest version)")
@@ -172,12 +176,12 @@ private fun ModelsPage(vm: IrisViewModel, back: () -> Unit) {
                     val short = { n: Long -> if (n >= 1_000_000) "${n / 1_000_000}M" else "${n / 1000}k" }
                     for ((key, who) in listOf("main" to "Iris", "other" to "Other agents")) {
                         Label(who)
-                        Segmented(c.steps.map { it.toString() to short(it) }, (if (key == "main") c.main else c.other).toString()) { v ->
+                        Segmented(c.steps.map { it.toString() to short(it) }, (if (key == "main") c.main else c.other).toString(), fill = true) { v ->
                             val n = v.toLong()
                             scope.launch {
                                 vm.attempt { if (key == "main") putCompaction(c.other, n) else putCompaction(n, c.main) }?.let {
                                     vm.compaction = it
-                                    vm.showToast("Saved: chats compact at the new point")
+                                    vm.showToast("Saved")
                                 }
                             }
                         }
@@ -190,7 +194,7 @@ private fun ModelsPage(vm: IrisViewModel, back: () -> Unit) {
             Card {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f)) {
-                        CardTitle("Fallback model", "If the main provider fails (down, out of credit, rate limited), the reply is retried on this one.")
+                        CardTitle("Backup model", "Answers when the main one can't (down, out of credit, too busy).")
                     }
                     Switch(f?.enabled == true, { on ->
                         val next = (f ?: Fallback()).copy(enabled = on)
@@ -202,30 +206,31 @@ private fun ModelsPage(vm: IrisViewModel, back: () -> Unit) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         val provider = f?.provider?.ifEmpty { null } ?: dm?.provider.orEmpty()
                         SelectField("Model", f?.model?.takeIf { it.isNotEmpty() }?.let { "${modelName(it)} · ${providerName(provider)}" } ?: "Choose a model", onClick = {
-                            pickModel("Fallback model", provider, f?.model) { p, m ->
+                            pickModel("Backup model", provider, f?.model) { p, m ->
                                 val next = Fallback(true, p, m)
                                 fallback = next
                                 saving = true
                                 scope.launch {
-                                    vm.attempt { putFallback(next) }?.let { fallback = it; vm.showToast("Fallback: ${modelName(it.model)}") }
+                                    vm.attempt { putFallback(next) }?.let { fallback = it; vm.showToast("Backup: ${modelName(it.model)}") }
                                     saving = false
                                 }
                             }
                         })
                         if (f != null && f.provider == dm?.provider) {
-                            Hint("Same provider as the default model: this only helps if that one model fails. Add another provider on the server for real backup.", C.warn)
+                            Hint("Same provider as your main model, so it only helps if that one model fails.", C.warn)
                         }
                     }
                 }
             }
         }
+        item { Links(vm, Triple("providers", "AI providers", Lucide.Server)) }
     }
 }
 
 val AUTO_MODES = listOf(
-    Triple("off", "Ask me", "Every command waits for you."),
-    Triple("careful", "Careful auto", "An AI check approves normal, safe steps."),
-    Triple("full", "Full auto", "Only catastrophic commands ask you."),
+    Triple("off", "Ask", "Every command waits for your approval."),
+    Triple("careful", "Careful", "Safe steps run by themselves; anything that could do damage asks you."),
+    Triple("full", "Full auto", "Runs without interruptions. Only dangerous things ask you."),
 )
 
 // ---- Approvals -------------------------------------------------------------------------
@@ -235,10 +240,10 @@ private fun ApprovalsPage(vm: IrisViewModel, back: () -> Unit) {
     val scope = rememberCoroutineScope()
     var auto by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { auto = vm.attempt { autoDefault() }?.mode }
-    Page("Approvals", back, subtitle = "When agents run commands on their own") {
+    Page("Approvals & activity", back) {
         item {
             Card {
-                CardTitle("New agents start with", "Orbs from \"+\" and agents Iris creates. Shutting down, wiping disks, keys and passwords, user accounts and payments always ask, in every mode.")
+                CardTitle("New agents start with", "Dangerous things (shutting down, wiping disks, passwords, payments) always ask, whatever you pick.")
                 ChoiceCards(AUTO_MODES, auto ?: "") { mode ->
                     auto = mode
                     scope.launch { vm.attempt { putAutoDefault(mode) }?.let { auto = it.mode } }
@@ -247,24 +252,21 @@ private fun ApprovalsPage(vm: IrisViewModel, back: () -> Unit) {
         }
         item {
             Card {
-                CardTitle("Your agents", "The same switch as the Auto button in each agent's chat.")
+                CardTitle("Your agents")
                 vm.orderedAgents.forEachIndexed { i, a ->
                     if (i > 0) Divider()
-                    val own = if (!a.autoApprove) "off" else if (a.autoFull) "full" else "careful"
+                    val own = autoMode(a)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Orb(a, 30.dp)
+                        Orb(a, 30.dp, still = true)
                         Txt(a.name, 15.sp, C.text, FontWeight.Medium, Modifier.weight(1f), maxLines = 2)
                         Segmented(listOf("off" to "Ask", "careful" to "Careful", "full" to "Full"), own) { mode ->
-                            if (mode != own) vm.patchAgent(
-                                a.id,
-                                buildJsonObject { put("auto_approve", mode != "off"); put("auto_full", mode == "full") },
-                                when (mode) { "full" -> "${a.name}: Full auto"; "careful" -> "${a.name}: Careful auto"; else -> "${a.name}: asks every time" },
-                            )
+                            if (mode != own) vm.setAuto(a.id, mode)
                         }
                     }
                 }
             }
         }
+        item { Links(vm, Triple("activity", "Activity log", Lucide.Activity)) }
     }
 }
 
@@ -296,28 +298,31 @@ private fun ResponsesPage(vm: IrisViewModel, back: () -> Unit) {
     Page("Personality & memory", back) {
         item {
             Card {
-                CardTitle("How agents talk to you", "Applies to every agent you created. Agents Iris creates talk to her, so they keep it short.")
-                ChoiceCards(STYLES, preset) { preset = it }
-                Label("In your own words (optional)")
-                TextArea(custom, { custom = it }, "e.g. Use metric units. Answer in Greek when I write in Greek.", minHeight = 90, maxLength = 2000)
-                val dirty = saved != null && (preset != saved?.preset || custom.trim() != saved?.custom)
-                Button("Save", {
+                CardTitle("How agents talk to you", "From their next reply on.")
+                ChoiceCards(STYLES, preset) { pick ->
+                    val before = preset
+                    preset = pick
+                    scope.launch { vm.attempt { putStyle(ResponseStyle(pick, saved?.custom.orEmpty())) }?.let { saved = it } ?: run { preset = before } }
+                }
+                Column { Label("In your own words (optional)"); TextArea(custom, { custom = it }, "e.g. Use metric units. Answer in Greek when I write in Greek.", minHeight = 90, maxLength = 2000) }
+                val dirty = saved != null && custom.trim() != saved?.custom
+                AnimatedVisibility(dirty) { Button("Save", {
                     busy = true
                     scope.launch {
-                        vm.attempt { putStyle(ResponseStyle(preset, custom.trim())) }?.let { saved = it; vm.showToast("Saved: agents talk this way from the next reply") }
+                        vm.attempt { putStyle(ResponseStyle(preset, custom.trim())) }?.let { saved = it; vm.showToast("Saved") }
                         busy = false
                     }
-                }, enabled = dirty, busy = busy)
+                }, enabled = dirty, busy = busy) }
             }
         }
         item {
             val m = memory
             Card {
-                CardTitle("What agents know about you", "USER.md: every agent reads it. They add to it themselves when you tell them something worth remembering.")
+                CardTitle("What agents know about you", "Every agent reads this, and adds to it when you tell them something worth remembering.")
                 TextArea(memoryText, { memoryText = it }, "Nothing yet.", minHeight = 140, mono = true, maxLength = m?.limit)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Txt("${memoryText.trim().length} / ${m?.limit ?: "…"}", 12.sp, C.faint, modifier = Modifier.weight(1f))
-                    Button("Save memory", {
+                    Button("Save", {
                         savingMemory = true
                         scope.launch {
                             vm.attempt { putUserMemory(memoryText) }?.let { memory = it; memoryText = it.text; vm.showToast("Memory saved") }
@@ -347,43 +352,45 @@ private fun LimitsPage(vm: IrisViewModel, back: () -> Unit) {
     var usageMode by remember { mutableStateOf(vm.usageMode) }
     var range by remember { mutableIntStateOf(30) }
     LaunchedEffect(range) { usage = vm.attempt { usageDaily(range) } ?: usage }
+    fun save() {
+        busy = true
+        scope.launch {
+            val done = vm.attempt { putLimits(daily, weekly) }
+            // (Refused or no answer: show what still holds.)
+            (done ?: limits)?.let { limits = it; daily = it.dailyTokens; weekly = it.weeklyTokens }
+            busy = false
+        }
+    }
     Page("Usage & limits", back) {
         item {
             Card {
-                CardTitle("Usage", "How much all agents used each day, in tokens and what it cost.")
+                CardTitle("Usage")
                 Segmented(listOf("tokens" to "Tokens", "money" to "Money", "both" to "Both"), usageMode) { usageMode = it; vm.usageMode = it }
                 Segmented(listOf("14" to "14 days", "30" to "30 days", "90" to "90 days"), range.toString()) { range = it.toInt() }
                 val u = usage
                 if (u == null) Hint("Loading… (needs the server's newest version)") else UsageChart(u, usageMode)
             }
         }
-        item { Hint("Limits: caps for all agents together. When one is reached, agents stop until it resets (days at midnight, weeks on Monday) or you raise it.") }
+        item { Hint("Limits hold for all agents together. At a limit they stop until it resets, or you raise it.") }
         for ((label, presets, row) in listOf(Triple("Daily limit", DAILY, 0), Triple("Weekly limit", WEEKLY, 1))) {
             item(label) {
                 val value = if (row == 0) daily else weekly
                 Card {
-                    UsageBar(label, if (row == 0) limits?.usedToday ?: 0 else limits?.usedThisWeek ?: 0, value, if (row == 0) "Used today" else "Used this week")
+                    UsageBar(label, if (row == 0) limits?.usedToday ?: 0 else limits?.usedThisWeek ?: 0, value, if (row == 0) "Used today · resets at midnight" else "Used this week · resets on Monday")
                     Chips(presets.map { it.toString() to if (it == 0L) "Off" else formatTokens(it) }, value.toString()) {
                         if (row == 0) daily = it.toLong() else weekly = it.toLong()
+                        save()
                     }
                     Field(
                         if (value == 0L || value in presets) "" else value.toString(),
                         { t -> val n = t.filter(Char::isDigit).take(10).toLongOrNull() ?: 0L; if (row == 0) daily = n else weekly = n },
-                        placeholder = "Custom (tokens)",
+                        placeholder = "Another amount (tokens)",
                         keyboard = KeyboardOptions(keyboardType = KeyboardType.Number),
                     )
+                    val stored = if (row == 0) limits?.dailyTokens else limits?.weeklyTokens
+                    AnimatedVisibility(stored != null && value != stored && value !in presets) { Button("Set this limit", ::save, busy = busy) }
                 }
             }
-        }
-        item {
-            val l = limits
-            Button("Save limits", {
-                busy = true
-                scope.launch {
-                    vm.attempt { putLimits(daily, weekly) }?.let { limits = it; vm.showToast("Limits saved") }
-                    busy = false
-                }
-            }, Modifier.fillMaxWidth(), enabled = l != null && (daily != l.dailyTokens || weekly != l.weeklyTokens), busy = busy)
         }
     }
 }
@@ -399,40 +406,50 @@ private fun SearchPage(vm: IrisViewModel, back: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { vm.attempt { search() }?.let { status = it; provider = it.provider } }
-    Page("Web search", back) {
+    Page("Web & services", back) {
         item {
             Card {
-                CardTitle("Web search", status?.let { "Agents search with ${if (it.active == "tavily") "Tavily" else "DuckDuckGo"} right now." })
+                CardTitle("Web search", status?.let { "Now: ${when (it.active) { "tavily" -> "Tavily"; "deepseek" -> "DeepSeek"; else -> "DuckDuckGo" }}." })
                 ChoiceCards(
                     listOf(
                         Triple("auto", "Automatic", "Tavily when a key is saved, otherwise DuckDuckGo."),
-                        Triple("duckduckgo", "DuckDuckGo", "Free, no key. Works, but can rate-limit busy agents."),
-                        Triple("tavily", "Tavily", "Built for AI agents. Free plan: 1,000 searches a month, no card."),
+                        Triple("duckduckgo", "DuckDuckGo", "Free, no key. Can turn busy agents away."),
+                        Triple("tavily", "Tavily", "Best for most people, also in Greek. 1,000 free searches a month."),
+                        Triple("deepseek", "DeepSeek", "Good for tech topics, weaker for local news. About $0.75 per 1,000 searches from your balance."),
                     ),
                     provider,
-                ) { provider = it }
-                Label(if (status?.hasTavilyKey == true) "Tavily key · saved (leave empty to keep it)" else "Tavily key")
-                Field(key, { key = it.trim() }, placeholder = "tvly-…", password = true, keyboard = KeyboardOptions(keyboardType = KeyboardType.Password))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button("Save", {
-                        busy = true
-                        scope.launch {
-                            vm.attempt { putSearch(provider, key.ifEmpty { null }) }?.let { status = it; key = ""; vm.showToast("Search saved") }
-                            busy = false
-                        }
-                    }, enabled = status != null && (provider != status?.provider || key.isNotEmpty()), busy = busy)
-                    if (status?.hasTavilyKey == true) {
-                        Button("Remove key", {
-                            removing = true
+                ) { pick ->
+                    val before = provider
+                    provider = pick
+                    scope.launch { vm.attempt { putSearch(pick, null) }?.let { status = it } ?: run { provider = before } }
+                }
+                if (provider == "auto" || provider == "tavily") {
+                    Column {
+                        Label(if (status?.hasTavilyKey == true) "Tavily key (one is saved)" else "Tavily key")
+                        Field(key, { key = it.trim() }, placeholder = "tvly-…", password = true, keyboard = KeyboardOptions(keyboardType = KeyboardType.Password))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button("Save key", {
+                            busy = true
                             scope.launch {
-                                vm.attempt { putSearch(provider, "") }?.let { status = it; vm.showToast("Tavily key removed") }
-                                removing = false
+                                vm.attempt { putSearch(provider, key.ifEmpty { null }) }?.let { status = it; key = ""; vm.showToast("Key saved") }
+                                busy = false
                             }
-                        }, primary = false, busy = removing)
+                        }, enabled = status != null && key.isNotEmpty(), busy = busy)
+                        if (status?.hasTavilyKey == true) {
+                            Button("Remove key", {
+                                removing = true
+                                scope.launch {
+                                    vm.attempt { putSearch(provider, "") }?.let { status = it; vm.showToast("Tavily key removed") }
+                                    removing = false
+                                }
+                            }, primary = false, busy = removing)
+                        }
                     }
                 }
             }
         }
+        item { Links(vm, Triple("connections", "Connected services", Lucide.Plug), Triple("accounts", "Saved logins", Lucide.KeyRound)) }
     }
 }
 
@@ -444,7 +461,7 @@ private fun AboutPage(vm: IrisViewModel, back: () -> Unit) {
     Page("About & updates", back) {
         item {
             Card {
-                CardTitle("I.R.I.S. for Android", "Version ${BuildConfig.VERSION_NAME}. Everything runs on your server; this app only shows it, through the end-to-end encrypted link.")
+                CardTitle("I.R.I.S. for Android", "Version ${BuildConfig.VERSION_NAME}. Everything runs on your server.")
                 Row { Txt("This device", 13.5.sp, C.muted, modifier = Modifier.weight(1f)); Txt(vm.deviceName, 13.5.sp, C.text, FontWeight.Medium) }
                 vm.defaultModel?.let { Row { Txt("Default model", 13.5.sp, C.muted, modifier = Modifier.weight(1f)); Txt(modelName(it.model), 13.5.sp, C.text, FontWeight.Medium) } }
             }
@@ -455,7 +472,7 @@ private fun AboutPage(vm: IrisViewModel, back: () -> Unit) {
                 val progress = vm.updateProgress
                 if (offer != null) {
                     val (release, _) = offer
-                    CardTitle("Version ${release.version} is out", "You have ${BuildConfig.VERSION_NAME}. The update is downloaded from GitHub, checked against its checksum, and then Android asks you to confirm the install. Your chats and pairing stay.")
+                    CardTitle("Version ${release.version} is out", "You have ${BuildConfig.VERSION_NAME}. Your chats and pairing stay. Android asks you to confirm the install.")
                     if (release.notes.isNotBlank()) {
                         // What's new, rendered (the notes' own "What's new" heading is dropped).
                         Box(Modifier.fillMaxWidth().background(C.accentSoft.copy(alpha = 0.35f), RoundedCornerShape(Radius.md)).padding(12.dp)) {
@@ -494,7 +511,7 @@ private fun AboutPage(vm: IrisViewModel, back: () -> Unit) {
         }
         item {
             Card {
-                CardTitle("Unpair this phone", "Removes the pairing from this phone. To revoke it on the server too, remove it in Devices.")
+                CardTitle("Unpair this phone", "Removes the pairing from this phone. To sign it out on the server too, remove it in Devices.")
                 Button("Unpair", {
                     overlays.menu("Unpair this phone?", listOf(MenuItem("Unpair", Lucide.LogOut, danger = true) { vm.signOut() }))
                 }, icon = Lucide.LogOut, primary = false)

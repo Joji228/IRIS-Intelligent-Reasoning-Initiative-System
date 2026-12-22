@@ -141,13 +141,11 @@ fun AgentEditScreen(vm: IrisViewModel, agent: Agent) {
         item {
             Card {
                 SelectField("Model", if (model.isEmpty()) "Default · ${vm.defaultModel?.let { modelName(it.model) } ?: "from Settings"}" else "${modelName(model)} · ${vm.providers.firstOrNull { it.id == provider }?.name ?: provider}", ::pickModel)
-                Hint(if (provider.isNotEmpty()) "This agent always uses this model." else "Follows the default model from Settings → Models.")
+                if (provider.isNotEmpty()) Hint("This agent always uses this model.")
                 Divider()
-                Label("Reasoning effort")
-                Chips(listOf("" to "Default") + REASONING_LEVELS, reasoning) { reasoning = it }
+                Column { Label("Thinking"); Chips(listOf("" to "Default") + REASONING_LEVELS, reasoning) { reasoning = it } }
                 Divider()
-                Label("Auto mode")
-                ChoiceCards(AUTO_MODES, auto) { auto = it }
+                Column { Label("Running commands"); ChoiceCards(AUTO_MODES, auto) { auto = it } }
             }
         }
         item {

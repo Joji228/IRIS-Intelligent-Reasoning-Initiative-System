@@ -1,5 +1,35 @@
 package dev.iris.app.ui
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import kotlin.math.roundToInt
+import kotlin.math.exp
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Dispatchers
+import dev.iris.app.data.splitDetails
+import dev.iris.app.data.repeatedBelow
+import dev.iris.app.data.fromEngine
+import dev.iris.app.data.continues
+import dev.iris.app.data.Message
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.composed
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.expandVertically
+import androidx.activity.compose.BackHandler
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -23,9 +53,6 @@ import dev.iris.app.data.Uploads
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -33,8 +60,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -65,6 +90,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -79,8 +105,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -91,101 +115,107 @@ import androidx.compose.ui.unit.sp
 import dev.iris.app.data.Agent
 import dev.iris.app.data.Conn
 import dev.iris.app.data.IrisViewModel
-import dev.iris.app.data.OrbState
 import dev.iris.app.data.Prefixes
-import dev.iris.app.data.modelName
-import dev.iris.app.data.orbState
-import dev.iris.app.data.phrases
-import dev.iris.app.data.reasoningLabel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 @Composable
 fun ChatScreen(vm: IrisViewModel, agent: Agent) {
     val threadId = vm.thread?.id
     val running = vm.isRunning(threadId)
-    var draft by rememberSaveable(agent.id) { mutableStateOf("") }
+    var draft by rememberSaveable(agent.id) { mutableStateOf(vm.drafts[agent.id].orEmpty()) }
+    // The message being changed, and what was in the box before.
+    var editing by remember(agent.id) { mutableStateOf<Message?>(null) }
+    var kept by remember(agent.id) { mutableStateOf("") }
+    fun stopEditing() {
+        editing = null
+        draft = kept
+    }
+    // Something came after it in the meantime: too late to change it.
+    LaunchedEffect(editing?.id, vm.messages.size) {
+        val e = editing ?: return@LaunchedEffect
+        if (vm.messages.none { it.id == e.id } || vm.messages.any { it.role == "user" && it.id > e.id }) stopEditing()
+    }
+    BackHandler(editing != null) { stopEditing() }
+    // Half a message is still there when you come back.
+    DisposableEffect(agent.id) {
+        onDispose {
+            val left = if (editing != null) kept else draft
+            if (left.isBlank()) vm.drafts.remove(agent.id) else vm.drafts[agent.id] = left
+        }
+    }
+    KeepVisuals()
 
     Column(Modifier.fillMaxSize()) {
         Header(vm, agent)
         Box(Modifier.fillMaxWidth().height(1.dp).background(C.line))
 
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
             // Visual cards in replies can answer for the user (a tapped choice, a filled form).
-            CompositionLocalProvider(LocalVisualSend provides { text: String -> vm.send(agent, text) }) {
-                Messages(vm, agent) { draft = it }
+            val send = remember(agent.id) { { text: String -> vm.agent(agent.id)?.let { vm.send(it, text) }; Unit } }
+            CompositionLocalProvider(LocalVisualSend provides send) {
+                Messages(vm, agent, fill = { draft = it }, onEdit = { m ->
+                    if (editing == null) kept = draft
+                    editing = m
+                    draft = m.content.removePrefix(Prefixes.RESEARCH).trim()
+                })
             }
         }
 
         // Queue: messages waiting for a busy agent.
         val queue = threadId?.let { vm.queues[it] }.orEmpty()
-        AnimatedVisibility(
-            threadId != null && queue.isNotEmpty(),
-            enter = slideInVertically { it / 2 } + fadeIn(), exit = slideOutVertically { it / 2 } + fadeOut(),
-        ) {
+        AnimatedVisibility(threadId != null && queue.isNotEmpty(), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             Column(
                 Modifier.padding(horizontal = 10.dp).padding(bottom = 6.dp).fillMaxWidth()
-                    .background(C.surface.copy(alpha = 0.92f), RoundedCornerShape(Radius.md))
-                    .heightIn(max = 170.dp)
-                    .verticalScroll(rememberScrollState()).padding(6.dp),
+                    .background(C.surface, RoundedCornerShape(Radius.md))
+                    .heightIn(max = 190.dp)
+                    .verticalScroll(rememberScrollState()).padding(start = 14.dp, top = 8.dp, bottom = 4.dp),
             ) {
-                Row(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Lucide.ListOrdered, C.faint, 12.dp)
-                    Txt("${queue.size} queued · ${if (running) "sends when ${agent.name} finishes" else "sending…"}", 11.5.sp, C.faint)
-                }
-                queue.forEachIndexed { i, q ->
-                    Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Txt("${i + 1}", 11.sp, C.faint)
-                        Txt(q.content.ifEmpty { "Files" }, 13.5.sp, C.text, maxLines = 1, modifier = Modifier.weight(1f))
-                        Row(
-                            Modifier.background(C.accentSoft, RoundedCornerShape(50))
-                                .press { threadId?.let { vm.steerQueued(it, q.id) } }.padding(horizontal = 14.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Lucide.CornerDownRight, C.accentHi, 12.dp)
-                            Txt("Steer", 12.sp, C.accentHi, FontWeight.Medium)
-                        }
-                        IconButton(Lucide.X, { threadId?.let { vm.removeQueued(it, q.id) } }, size = 16.dp)
+                Txt(if (running) "Sends when ${agent.name} is done" else "Sending…", 12.sp, C.faint)
+                for (q in queue) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Txt(q.content.ifEmpty { "Files" }, 14.sp, C.text, maxLines = 1, modifier = Modifier.weight(1f))
+                    Box(Modifier.heightIn(min = 48.dp).press { threadId?.let { vm.steerQueued(it, q.id) } }.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                        Txt("Send now", 13.sp, C.accentHi, FontWeight.Medium)
                     }
+                    IconButton(Lucide.X, { threadId?.let { vm.removeQueued(it, q.id) } }, size = 16.dp, label = "Remove from the queue")
                 }
             }
         }
 
-        // Compaction in progress (on its own at the limit, or from /compact or the menu).
-        AnimatedVisibility(threadId != null && vm.compacting[threadId] == true, enter = fadeIn(), exit = fadeOut()) {
-            Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
-                Row(
-                    Modifier.background(C.accentSoft, RoundedCornerShape(50))
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Spinner(13.dp)
-                    Shimmer("Compacting the chat · summarizing older messages", 12.5.sp, FontWeight.Normal)
+        // Older messages being summarized (on its own at the limit, or because you asked).
+        val note = threadId?.let { vm.compacting[it] }
+        AnimatedVisibility(note != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 18.dp).heightIn(min = 40.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (note?.active != false) {
+                    Spinner(14.dp)
+                    Shimmer("Summarizing older messages…", 13.5.sp, FontWeight.Normal, Modifier.weight(1f))
+                    if (running) Box(Modifier.heightIn(min = 40.dp).press { vm.stop() }.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) { Txt("Stop", 13.5.sp, C.text, FontWeight.Medium) }
+                } else {
+                    Icon(Lucide.Archive, C.faint, 14.dp)
+                    Txt("${note.summarized} older ${if (note.summarized == 1) "message" else "messages"} summarized", 13.5.sp, C.faint)
                 }
             }
         }
-        Composer(vm, agent, draft, { draft = it }, running, enabled = vm.conn == Conn.Online)
+
+        ApprovalDock(vm, agent.id)
+        Composer(vm, agent, draft, { draft = it }, running, enabled = vm.conn == Conn.Online, editing = editing, onStopEditing = ::stopEditing)
     }
 }
 
 @Composable
 private fun Header(vm: IrisViewModel, agent: Agent) {
-    val overlays = LocalOverlays.current
     val working = vm.isWorking(agent.id)
     val waiting = vm.isWaiting(agent.id)
-    // The default effort, so the button shows the level the agent really uses ("High"), not "Auto".
-    LaunchedEffect(Unit) { if (vm.defaultModel == null || vm.reasoningDefault.isEmpty()) vm.loadModelSettings() }
-    // Just back, who you're talking to, call and ⋯: the model, thinking effort and command
-    // approvals live in the ⋯ menu, so the name has room on a phone.
-    Row(
-        Modifier.fillMaxWidth().height(64.dp).padding(end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    LaunchedEffect(vm.conn == Conn.Online) { if (vm.conn == Conn.Online && vm.compaction == null) vm.loadModelSettings() }
+    // Who you're talking to and what they're doing; what's left at the provider; call; one menu.
+    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(Lucide.ChevronLeft, { vm.back() }, C.muted, 24.dp)
-        AgentOrb(vm, agent, 32.dp)
-        Column(Modifier.weight(1f).padding(start = 10.dp, end = 8.dp)) {
+        AgentOrb(vm, agent, 32.dp, poke = true)
+        Column(Modifier.weight(1f).padding(start = 10.dp, end = 4.dp)) {
             Txt(agent.name, 16.sp, C.text, FontWeight.SemiBold, maxLines = 1)
             AnimatedContent(
                 when { waiting -> 1; working -> 2; else -> 0 },
@@ -193,101 +223,65 @@ private fun Header(vm: IrisViewModel, agent: Agent) {
                 label = "status",
             ) { s ->
                 when (s) {
-                    1 -> Txt("Waiting for your approval", 13.sp, C.warn, FontWeight.Medium, maxLines = 1)
-                    // The exact step when there is one ("Searching the web for “…”"), else the plain phrase.
-                    2 -> Shimmer(vm.detailOf(agent.id).ifEmpty { vm.statusLine(agent.id) }, 13.sp, FontWeight.Normal)
+                    1 -> Txt("Needs your OK", 13.sp, C.warn, FontWeight.Medium, maxLines = 1)
+                    2 -> Shimmer(vm.statusLine(agent.id), 13.sp, FontWeight.Normal)
                     else -> Txt(agent.description.ifEmpty { "Ready" }, 13.sp, C.faint, maxLines = 1)
                 }
             }
         }
+        CreditBadge(vm)
         CallButton(vm, agent)
-        IconButton(Lucide.Ellipsis, { chatMenu(vm, overlays, agent) }, C.muted, 22.dp)
+        ChatMenuButton(vm, agent)
     }
 }
 
-/** The chat's ⋯ menu: this agent's model and approvals first, then the usual agent actions. */
-private fun chatMenu(vm: IrisViewModel, overlays: Overlays, agent: Agent) {
-    val auto = autoMode(agent)
-    agentMenu(
-        vm, overlays, agent, inChat = true,
-        extra = listOf(
-            MenuItem(
-                "Model & thinking", Lucide.Brain,
-                value = reasoningLabel(agent.reasoningEffort.ifEmpty { vm.reasoningDefault }),
-            ) { modelSheet(vm, overlays, agent) },
-            MenuItem(
-                "Command approvals",
-                when (auto) { "full" -> Lucide.Zap; "careful" -> Lucide.ShieldCheck; else -> Lucide.ShieldOff },
-                value = AUTO_MODES.firstOrNull { it.first == auto }?.second,
-            ) { autoSheet(vm, overlays, agent) },
-        ),
-    )
+/**
+ * Text that comes in makes a message taller line by line, and each line would push the whole
+ * chat up with a jerk. This lets the message take its new height over a few frames instead.
+ */
+private class Growth {
+    /** Something is being unfolded: that has its own motion. */
+    var held = false
 }
 
-private fun autoMode(a: Agent) = if (!a.autoApprove) "off" else if (a.autoFull) "full" else "careful"
-
-/** The model and how hard this agent thinks. */
-private fun modelSheet(vm: IrisViewModel, overlays: Overlays, agent: Agent) = overlays.show { dismiss ->
+private fun Modifier.growSmoothly(growth: Growth, on: Boolean, fresh: Boolean): Modifier = composed {
     val scope = rememberCoroutineScope()
-    val a = vm.agent(agent.id) ?: agent
-    LaunchedEffect(Unit) { vm.loadModelSettings() }
-    val own = a.provider.isNotEmpty() && a.model.isNotEmpty()
-    val dm = vm.defaultModel
-    val providerName = { id: String -> vm.providers.firstOrNull { it.id == id }?.name ?: id }
-    SheetTitle("${a.name} · model")
-    Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SelectField(
-            null,
-            if (own) "${modelName(a.model)} · ${providerName(a.provider)}"
-            else dm?.let { "Default: ${modelName(it.model)}" } ?: "Default model",
-            onClick = {
-                fun choose(p: String) = scope.launch {
-                    val list = vm.attempt { models(p) }.orEmpty()
-                    if (list.isEmpty()) vm.showToast("${providerName(p)} didn't list any models")
-                    else {
-                        val options = buildList {
-                            add("" to "Use the default model")
-                            list.forEach { add(it to modelName(it).let { n -> if (n != it) "$n · $it" else it }) }
+    val frame = remember { mutableIntStateOf(0) }
+    val state = remember { floatArrayOf(if (fresh) 0f else -1f, 0f) } // [height, how much of it is still to come]
+    var running by remember { mutableStateOf(false) }
+    val still = LocalOrbClock.current.still
+    clipToBounds().layout { m, c ->
+        frame.intValue
+        val p = m.measure(c)
+        val d = p.height - state[0]
+        if (state[0] >= 0 && d > 0 && on && !still && !growth.held) {
+            // (A whole card at once: most of it is there right away.)
+            state[1] = (state[1] + d).coerceAtMost(420f)
+            if (!running) {
+                running = true
+                scope.launch {
+                    try {
+                        var last = withFrameNanos { it }
+                        while (state[1] > 0.5f) withFrameNanos { now ->
+                            state[1] *= exp(-(now - last) / 70e6f)
+                            last = now
+                            frame.intValue++
                         }
-                        overlays.picker("Model for ${a.name}", options, if (own) a.model else "") { m ->
-                            vm.patchAgent(
-                                a.id,
-                                buildJsonObject { put("provider", if (m.isEmpty()) "" else p); put("model", m) },
-                                "${a.name} now uses ${if (m.isEmpty()) "the default model" else modelName(m)}",
-                            )
-                        }
+                    } finally {
+                        state[1] = 0f
+                        frame.intValue++
+                        running = false
                     }
                 }
-                val start = a.provider.ifEmpty { dm?.provider.orEmpty() }
-                if (vm.chatProviders.size > 1) overlays.picker("Provider", vm.chatProviders.map { it.id to it.name }, start) { choose(it) }
-                else if (start.isNotEmpty()) choose(start)
-            },
-        )
-        Label("Thinking effort")
-        // "" here means this agent follows the default level, hence "Default" on the pill.
-        EffortSlider(a.reasoningEffort, { level ->
-            vm.patchAgent(a.id, buildJsonObject { put("reasoning_effort", level) })
-        }, autoLabel = "Default", autoLevel = vm.reasoningDefault,
-            autoHint = "Like all agents" + vm.reasoningDefault.takeIf { it.isNotEmpty() }?.let { " (${reasoningLabel(it)})" }.orEmpty())
-        Hint("Higher levels answer more carefully, but are slower and use more tokens. Default follows Settings → Models.")
-        Spacer(Modifier.height(4.dp))
-    }
-}
-
-/** Which commands this agent may run without asking. */
-private fun autoSheet(vm: IrisViewModel, overlays: Overlays, agent: Agent) = overlays.show { _ ->
-    val a = vm.agent(agent.id) ?: agent
-    SheetTitle("${a.name} · command approvals")
-    Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        ChoiceCards(AUTO_MODES, autoMode(a)) { mode ->
-            vm.patchAgent(a.id, buildJsonObject { put("auto_approve", mode != "off"); put("auto_full", mode == "full") })
+            }
         }
-        Hint("Paying, installing and other risky steps always ask.")
+        state[0] = p.height.toFloat()
+        layout(p.width, (p.height - state[1].roundToInt()).coerceAtLeast(0)) { p.place(0, 0) }
     }
 }
 
 @Composable
-private fun BoxScope.Messages(vm: IrisViewModel, agent: Agent, fill: (String) -> Unit) {
+private fun BoxScope.Messages(vm: IrisViewModel, agent: Agent, fill: (String) -> Unit, onEdit: (Message) -> Unit) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val messages = vm.messages
@@ -297,68 +291,128 @@ private fun BoxScope.Messages(vm: IrisViewModel, agent: Agent, fill: (String) ->
 
     // Sending a message always brings the view back down.
     val lastUserId = messages.lastOrNull { it.role == "user" }?.id
-    LaunchedEffect(lastUserId) { if (lastUserId != null) list.animateScrollToItem(0) }
+    LaunchedEffect(lastUserId) { if (lastUserId != null && vm.jumpTo == null) list.animateScrollToItem(0) }
+
+    // Reading the latest: what comes in under it is followed (a list holds on to what it shows).
+    val newestId = messages.lastOrNull()?.id
+    val seenNewest = remember { arrayOf(newestId) }
+    SideEffect {
+        if (seenNewest[0] != newestId) {
+            seenNewest[0] = newestId
+            Snapshot.withoutReadObservation { if (!away && !list.isScrollInProgress) list.requestScrollToItem(0) }
+        }
+    }
+
+    // Older messages load as you get near them.
+    LaunchedEffect(list, vm.thread?.id) {
+        // (Not looking at whether it's loading: loading would then call itself off.)
+        fun near() = vm.older > 0 && (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= vm.messages.size - 8
+        snapshotFlow { near() }.collect { if (it) while (near()) { if (vm.loadOlder()) withFrameNanos { } else delay(3000) } }
+    }
+    // Their text is worked out ahead, off the main thread, so scrolling to them is smooth.
+    LaunchedEffect(vm.thread?.id, messages.firstOrNull()?.id) {
+        val texts = messages.asReversed().filter { it.status != "streaming" }.flatMap { m -> m.rounds.map { it.content }.ifEmpty { listOf(m.content) } }
+        withContext(Dispatchers.Default) {
+            for (t in texts) splitDetails(t).let { p -> warmMarkdown(p.spoken); p.details?.let(::warmMarkdown) }
+        }
+    }
+    // Picked in the search: go there and light it up for a moment.
+    var flash by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(vm.jumpTo) {
+        val id = vm.jumpTo ?: return@LaunchedEffect
+        val i = messages.indexOfFirst { it.id == id }
+        if (i >= 0) {
+            withTimeoutOrNull(1000) { snapshotFlow { list.layoutInfo.totalItemsCount }.first { it >= messages.size } }
+            list.scrollToItem(messages.size - 1 - i, -list.layoutInfo.viewportSize.height / 3)
+            flash = id
+        }
+        vm.jumpTo = null
+    }
+    LaunchedEffect(flash) { if (flash != null) { delay(1600); flash = null } }
+
+    val growth = remember { Growth() }
+    val stayPut = remember(list) {
+        { px: Int ->
+            growth.held = true
+            list.dispatchRawDelta(px.toFloat())
+            growth.held = false
+        }
+    }
 
     when {
-        vm.loadingThread && messages.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Spinner(22.dp, C.faint) }
+        messages.isEmpty() && (vm.loadingThread || vm.thread == null) -> ChatSkeleton()
         messages.isEmpty() -> EmptyChat(vm, agent, fill)
         else -> {
             val summaryUntil = vm.thread?.summaryUntil ?: 0
-            val firstKept = if (summaryUntil > 0 && vm.thread?.summary?.isNotEmpty() == true) {
-                messages.indexOfFirst { it.createdAt > summaryUntil }
-            } else -1
-            LazyColumn(
-                Modifier.fillMaxSize(),
-                state = list,
-                reverseLayout = true,
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.Bottom),
-            ) {
-                val n = messages.size
-                itemsIndexed(messages.asReversed(), key = { _, m -> m.id }) { r, m ->
-                    val i = n - 1 - r
-                    val fresh = remember(m.id) { System.currentTimeMillis() - m.createdAt < 5000 }
-                    Column(
-                        Modifier.animateItem(fadeInSpec = null, placementSpec = spring(stiffness = 600f), fadeOutSpec = tween(150))
-                            .appear(fresh, fromEnd = m.role == "user"),
-                        verticalArrangement = Arrangement.spacedBy(20.dp),
-                    ) {
-                        if (i == 0 || startOfDay(messages[i - 1].createdAt) != startOfDay(m.createdAt)) DayDivider(m.createdAt)
-                        if (i == firstKept) CompactedDivider(vm.thread?.summary.orEmpty(), firstKept)
-                        MessageItem(vm, m, agent, i == n - 1)
+            val firstKept = if (summaryUntil > 0 && vm.thread?.summary?.isNotEmpty() == true) messages.indexOfFirst { it.createdAt > summaryUntil } else -1
+            val editable = messages.lastOrNull { it.role == "user" }?.takeIf {
+                vm.canEditMessages && agent.role != "new" && !fromEngine(it.content) && !it.content.startsWith(Prefixes.VOICE) &&
+                    vm.queues[it.threadId].isNullOrEmpty() && it.createdAt > summaryUntil
+            }?.id
+            CompositionLocalProvider(LocalStayPut provides stayPut) {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    state = list,
+                    reverseLayout = true,
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
+                ) {
+                    val n = messages.size
+                    itemsIndexed(messages.asReversed(), key = { _, m -> m.id }, contentType = { _, m -> m.role }) { r, m ->
+                        val i = n - 1 - r
+                        val before = messages.getOrNull(i - 1)
+                        val newest = r == 0
+                        val fresh = remember(m.id) { System.currentTimeMillis() - m.createdAt < 5000 }
+                        val newDay = remember(before?.createdAt, m.createdAt) { before == null && vm.older == 0 || before != null && startOfDay(before.createdAt) != startOfDay(m.createdAt) }
+                        val lit by animateColorAsState(if (flash == m.id) C.accentSoft else Color.Transparent, tween(400), label = "found")
+                        // "X finished its task" says nothing new when the reply under it opens with that.
+                        if (repeatedBelow(m, messages.getOrNull(i + 1))) return@itemsIndexed
+                        Column(
+                            Modifier.animateItem(fadeInSpec = null, placementSpec = null, fadeOutSpec = tween(150))
+                                .growSmoothly(growth, on = newest || fresh, fresh = fresh && newest)
+                                .padding(top = if (before == null) 0.dp else if (continues(m, before) || before.id == editable) 8.dp else 20.dp)
+                                .drawBehind { if (lit != Color.Transparent) drawRoundRect(lit, cornerRadius = CornerRadius(12.dp.toPx())) },
+                            verticalArrangement = Arrangement.spacedBy(20.dp),
+                        ) {
+                            if (newDay) DayDivider(m.createdAt)
+                            if (i == firstKept) CompactedDivider(vm.thread?.summary.orEmpty(), firstKept + vm.older)
+                            MessageItem(vm, m, agent, newest, if (m.id == editable) onEdit else null)
+                        }
                     }
+                    if (vm.older > 0) item("older") { Box(Modifier.fillMaxWidth().height(56.dp), contentAlignment = Alignment.Center) { Spinner(18.dp, C.faint) } }
                 }
             }
             AnimatedVisibility(
-                away, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                away, Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
                 enter = fadeIn() + scaleIn(initialScale = 0.8f), exit = fadeOut() + scaleOut(targetScale = 0.8f),
             ) {
                 Row(
-                    Modifier.background(C.elevated, RoundedCornerShape(50))
-                        .press { scope.launch { list.animateScrollToItem(0) } }.padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+                    Modifier.clip(CircleShape).background(C.elevated).border(1.dp, C.lineStrong, CircleShape)
+                        // From far up: jump close first, then glide the rest.
+                        .press { scope.launch { if (list.firstVisibleItemIndex > 12) list.scrollToItem(6); list.animateScrollToItem(0) } }
+                        .heightIn(min = 44.dp).padding(horizontal = 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Lucide.ArrowDown, C.muted, 15.dp)
-                    Txt("Latest", 12.5.sp, C.muted)
+                    Icon(Lucide.ArrowDown, C.text, 16.dp)
+                    Txt("Latest", 13.sp, C.text, FontWeight.Medium)
                 }
             }
         }
     }
 }
 
-/** New messages rise into place (from their own side) instead of popping in. */
+/** A chat that is on its way: its shape, not an empty screen with a spinner. */
 @Composable
-private fun Modifier.appear(fresh: Boolean, fromEnd: Boolean): Modifier {
-    if (!fresh) return this
-    val k = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { k.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 420f)) }
-    return graphicsLayer {
-        val v = k.value
-        alpha = v.coerceIn(0f, 1f)
-        translationY = (1 - v) * 18.dp.toPx()
-        scaleX = 0.94f + 0.06f * v
-        scaleY = 0.94f + 0.06f * v
-        transformOrigin = TransformOrigin(if (fromEnd) 1f else 0f, 1f)
+private fun BoxScope.ChatSkeleton() {
+    // (A quick answer shows nothing in between.)
+    var late by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(180); late = true }
+    AnimatedVisibility(late, Modifier.align(Alignment.BottomCenter), enter = fadeIn(tween(300))) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            for (w in listOf(0f, 0.92f, 0.7f, 0.8f, 0f, 0.6f, 0.95f, 0.88f, 0.4f)) {
+                if (w == 0f) Box(Modifier.align(Alignment.End).padding(vertical = 10.dp).fillMaxWidth(0.55f).height(40.dp).background(C.surface, RoundedCornerShape(Radius.lg)))
+                else Box(Modifier.fillMaxWidth(w).height(13.dp).background(C.surface, RoundedCornerShape(50)))
+            }
+        }
     }
 }
 
@@ -419,24 +473,21 @@ private fun BoxScope.EmptyChat(vm: IrisViewModel, agent: Agent, fill: (String) -
 
 @Composable
 private fun CompactedDivider(summary: String, before: Int) {
-    var open by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // A full-width divider in the accent color, so it's easy to spot.
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.weight(1f).height(1.dp).background(C.accent.copy(alpha = 0.35f)))
-            Row(
-                Modifier.clip(RoundedCornerShape(50)).press { open = !open }.background(C.accentSoft)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(Lucide.Archive, C.accentHi, 13.dp)
-                Txt("Compacted · $before earlier · ${if (open) "hide" else "show"}", 12.sp, C.accentHi, FontWeight.Medium)
-            }
-            Box(Modifier.weight(1f).height(1.dp).background(C.accent.copy(alpha = 0.35f)))
+    var open by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().press { open = !open }.heightIn(min = 40.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(Modifier.weight(1f).height(1.dp).background(C.lineStrong))
+            Icon(Lucide.Archive, C.faint, 13.dp)
+            Txt("$before earlier ${if (before == 1) "message" else "messages"} summarized", 12.5.sp, C.faint)
+            Chevron(open)
+            Box(Modifier.weight(1f).height(1.dp).background(C.lineStrong))
         }
-        AnimatedVisibility(open) {
-            Box(Modifier.fillMaxWidth().background(C.surface, RoundedCornerShape(Radius.md)).padding(14.dp)) {
-                Markdown(summary, color = C.muted, size = 13.5f)
+        Fold(open) {
+            Box(Modifier.padding(top = 6.dp).fillMaxWidth().background(C.surface, RoundedCornerShape(Radius.md)).padding(14.dp)) {
+                Markdown(summary, color = C.muted, size = 14f)
             }
         }
     }
@@ -451,6 +502,9 @@ private fun Composer(
     onText: (String) -> Unit,
     running: Boolean,
     enabled: Boolean,
+    /** The user's message being changed, if any. */
+    editing: Message?,
+    onStopEditing: () -> Unit,
 ) {
     val context = LocalContext.current
     val overlays = LocalOverlays.current
@@ -462,7 +516,8 @@ private fun Composer(
     var reading by remember { mutableStateOf(0) }
     var sending by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
-    val canSend = (text.isNotBlank() || files.isNotEmpty()) && enabled && !sending && reading == 0
+    val canSend = (text.isNotBlank() || files.isNotEmpty()) && enabled && !sending && reading == 0 &&
+        (editing == null || text.trim() != editing.content.removePrefix(Prefixes.RESEARCH).trim())
     // No outline: the box just lifts a shade while you type.
     val fill by animateColorAsState(if (focused) C.elevated else C.surface, tween(200), label = "fill")
 
@@ -508,9 +563,24 @@ private fun Composer(
         ),
     )
 
+    // Changing a message: the keyboard comes up with its text in the box.
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(editing?.id) { if (editing != null) runCatching { focus.requestFocus() } }
+
     fun submit() {
         if (!canSend) return
         val typed = text.trim()
+        if (editing != null) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            sending = true
+            val body = if (editing.content.startsWith(Prefixes.RESEARCH)) "${Prefixes.RESEARCH} $typed" else typed
+            scope.launch {
+                val ok = vm.editMessage(editing, body)
+                sending = false
+                if (ok) onStopEditing()
+            }
+            return
+        }
         // Slash commands run here instead of being sent.
         if (typed.equals("/compact", ignoreCase = true) && files.isEmpty()) {
             onText("")
@@ -552,7 +622,8 @@ private fun Composer(
     @Composable
     fun PlusButton() {
         Box(
-            Modifier.size(COMPOSER_BTN).clip(CircleShape).background(Color.White.copy(alpha = 0.06f), CircleShape).press(onClick = ::attach),
+            Modifier.size(COMPOSER_BTN).clip(CircleShape).background(Color.White.copy(alpha = 0.06f), CircleShape)
+                .semantics { contentDescription = "Attach" }.press(onClick = ::attach),
             contentAlignment = Alignment.Center,
         ) { Icon(Lucide.Plus, C.muted, 20.dp) }
     }
@@ -563,6 +634,7 @@ private fun Composer(
         Row(
             Modifier.padding(start = 4.dp).height(COMPOSER_BTN).widthIn(min = COMPOSER_BTN).clip(CircleShape)
                 .background(if (research) C.accentSoft else Color.Transparent, CircleShape)
+                .semantics { contentDescription = "Deep research"; stateDescription = if (research) "On" else "Off" }
                 .press { research = !research; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
                 .onSizeChanged { researchWidth = it.width }
                 .padding(horizontal = 12.dp),
@@ -578,12 +650,13 @@ private fun Composer(
 
     @Composable
     fun SendButton() {
-        val stop = running && text.isBlank() && files.isEmpty() && !sending
+        val stop = running && text.isBlank() && files.isEmpty() && !sending && editing == null
         val bg by animateColorAsState(
             if (stop) C.text else if (canSend || sending) C.accent else Color.White.copy(alpha = 0.06f), tween(180), label = "send",
         )
         Box(
             Modifier.size(COMPOSER_BTN).clip(CircleShape).background(bg, CircleShape)
+                .semantics { contentDescription = if (stop) "Stop" else "Send" }
                 .press(stop || canSend) { if (stop) vm.stop() else submit() },
             contentAlignment = Alignment.Center,
         ) {
@@ -607,6 +680,15 @@ private fun Composer(
             .background(fill, RoundedCornerShape(28.dp)).padding(6.dp)
             .animateContentSize(Motion.standard()),
     ) {
+        if (editing != null) Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Lucide.Pencil, C.accentHi, 14.dp)
+            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                Txt("Editing your message", 13.5.sp, C.text, FontWeight.Medium)
+                val acted = remember(editing.id) { vm.messages.any { it.id > editing.id && it.rounds.any { r -> r.tools.isNotEmpty() } } }
+                if (acted) Txt("What ${agent.name} already did stays done.", 12.5.sp, C.faint)
+            }
+            IconButton(Lucide.X, onStopEditing, C.muted, 18.dp, label = "Stop editing")
+        }
         // Slash commands: "/" shows what can be typed; a tap runs it.
         val typedCommand = text.trim().lowercase()
         if (typedCommand.startsWith("/") && "/compact".startsWith(typedCommand) && files.isEmpty()) {
@@ -634,19 +716,22 @@ private fun Composer(
             }
         }
         Row(Modifier.fillMaxWidth().onSizeChanged { rowWidth = it.width }, verticalAlignment = Alignment.CenterVertically) {
-            if (!multi) {
+            if (!multi && editing == null) {
                 PlusButton()
                 ResearchButton()
             }
+            var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+            // (Text put in from outside, like the message being edited: the cursor goes to its end.)
+            if (field.text != text) field = TextFieldValue(text, TextRange(text.length))
             BasicTextField(
-                value = text,
-                onValueChange = onText,
+                value = field,
+                onValueChange = { field = it; if (it.text != text) onText(it.text) },
                 enabled = enabled,
                 textStyle = COMPOSER_TEXT,
                 cursorBrush = SolidColor(C.accentHi),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 maxLines = 8,
-                modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused },
+                modifier = Modifier.weight(1f).focusRequester(focus).onFocusChanged { focused = it.isFocused },
                 decorationBox = { inner ->
                     // Centred on the buttons: the line box is centred on its glyphs, then 1 dp
                     // lower, because capitals and ascenders make an exactly centred line read high.
@@ -658,7 +743,7 @@ private fun Composer(
                         if (text.isEmpty()) {
                             Txt(
                                 when {
-                                    !enabled -> "Waiting for the connection…"
+                                    !enabled -> "Not connected yet…"
                                     files.isNotEmpty() -> "Add a message…"
                                     else -> "Message ${agent.name}…"
                                 },
@@ -673,8 +758,10 @@ private fun Composer(
         }
         if (multi) {
             Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                PlusButton()
-                ResearchButton()
+                if (editing == null) {
+                    PlusButton()
+                    ResearchButton()
+                }
                 Spacer(Modifier.weight(1f))
                 SendButton()
             }
@@ -714,7 +801,8 @@ private fun AttachmentChip(file: Upload, onRemove: () -> Unit) {
         }
         Box(
             Modifier.align(Alignment.TopEnd).offset(4.dp, (-4).dp).size(24.dp).clip(CircleShape)
-                .background(C.bg.copy(alpha = 0.85f), CircleShape).border(1.dp, C.lineStrong, CircleShape).press(onClick = onRemove),
+                .background(C.bg.copy(alpha = 0.85f), CircleShape).border(1.dp, C.lineStrong, CircleShape)
+                .semantics { contentDescription = "Remove ${file.name}" }.press(onClick = onRemove),
             contentAlignment = Alignment.Center,
         ) { Icon(Lucide.X, C.text, 12.dp) }
     }

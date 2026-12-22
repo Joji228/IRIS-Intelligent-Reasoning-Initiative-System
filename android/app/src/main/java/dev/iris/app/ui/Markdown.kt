@@ -1,5 +1,6 @@
 package dev.iris.app.ui
 
+import android.util.LruCache
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -13,11 +14,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import dev.iris.app.data.mend
+import dev.iris.app.data.settled
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
@@ -59,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** Markdown blocks, as much of GitHub's flavor as chat replies use. */
+@Immutable
 private sealed interface Block {
     data class Heading(val level: Int, val text: String) : Block
     data class Para(val text: String) : Block
@@ -75,6 +79,25 @@ private val bullet = Regex("""^(\s*)[-*+]\s+(.*)""")
 private val heading = Regex("""^(#{1,6})\s+(.*?)\s*#*$""")
 private val rule = Regex("""^\s*([-*_])(\s*\1){2,}\s*$""")
 private val tableDivider = Regex("""^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$""")
+
+// A chat is read and scrolled far more often than it changes: what was worked out stays.
+private val parsed = LruCache<String, List<Block>>(400)
+private val inlined = LruCache<String, AnnotatedString>(1500)
+
+private fun blocksOf(md: String) = parsed.get(md) ?: parse(md).also { parsed.put(md, it) }
+private fun inlineOf(text: String) = inlined.get(text) ?: inline(text).also { inlined.put(text, it) }
+
+/** Works a text out ahead of time (off the main thread), so scrolling to it finds it ready. */
+fun warmMarkdown(md: String) {
+    for (b in blocksOf(md)) when (b) {
+        is Block.Para -> inlineOf(b.text)
+        is Block.Heading -> inlineOf(b.text)
+        is Block.Item -> inlineOf(b.text)
+        is Block.Quote -> warmMarkdown(b.text)
+        is Block.Table -> b.rows.forEach { row -> row.forEach(::inlineOf) }
+        else -> {}
+    }
+}
 
 private fun parse(md: String): List<Block> {
     val out = mutableListOf<Block>()
@@ -135,7 +158,10 @@ private fun parse(md: String): List<Block> {
             bullet.matches(line) -> {
                 flush()
                 val m = bullet.find(line)!!
-                out += Block.Item(m.groupValues[1].length / 2, "•", m.groupValues[2])
+                val text = m.groupValues[2]
+                // A to-do list's boxes.
+                val box = if (text.startsWith("[ ] ")) "☐" else if (text.startsWith("[x] ", ignoreCase = true)) "☑" else null
+                out += Block.Item(m.groupValues[1].length / 2, box ?: "•", if (box != null) text.drop(4) else text)
             }
             ordered.matches(line) -> {
                 flush()
@@ -272,91 +298,101 @@ fun RichText(text: AnnotatedString, style: TextStyle, modifier: Modifier = Modif
 
 private fun Double.em() = androidx.compose.ui.unit.TextUnit(this.toFloat(), androidx.compose.ui.unit.TextUnitType.Em)
 
+/** [live]: it is still being written, so its end isn't whole yet. */
 @Composable
-fun Markdown(text: String, modifier: Modifier = Modifier, color: Color = C.text, size: Float = 15f) {
-    val blocks = remember(text) { parse(text) }
-    val body = style(size.sp, color, lineHeight = (size * 1.5f).sp)
+fun Markdown(text: String, modifier: Modifier = Modifier, color: Color = C.text, size: Float = 15f, live: Boolean = false) {
+    val blocks = if (!live) remember(text) { blocksOf(text) } else {
+        // Only the piece still growing is read again for every few words.
+        val head = text.substring(0, settled(text))
+        val done = remember(head) { parse(head) }
+        done + parse(mend(text.substring(head.length)))
+    }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        blocks.forEachIndexed { index, b -> key(index) {
-            when (b) {
-                is Block.Para -> RichText(inline(b.text), body)
-                is Block.Heading -> RichText(
-                    inline(b.text),
-                    body.copy(
-                        fontSize = when (b.level) { 1 -> (size + 5).sp; 2 -> (size + 3).sp; 3 -> (size + 1).sp; else -> size.sp },
-                        fontWeight = FontWeight.SemiBold,
-                        lineHeight = (size * 1.5f + 4).sp,
-                    ),
-                    modifier = Modifier.padding(top = 4.dp),
+        blocks.forEachIndexed { index, b -> key(index) { BlockView(b, color, size) } }
+    }
+}
+
+@Composable
+private fun BlockView(b: Block, color: Color, size: Float) {
+    val body = style(size.sp, color, lineHeight = (size * 1.5f).sp)
+    when (b) {
+        is Block.Para -> RichText(inlineOf(b.text), body)
+        is Block.Heading -> RichText(
+            inlineOf(b.text),
+            body.copy(
+                fontSize = when (b.level) { 1 -> (size + 5).sp; 2 -> (size + 3).sp; 3 -> (size + 1).sp; else -> size.sp },
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = (size * 1.5f + 4).sp,
+            ),
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        is Block.Item -> Row(Modifier.padding(start = (b.depth * 16).dp)) {
+            // Numbers line up whether they have one digit or two.
+            val numbered = b.marker[0].isDigit()
+            BasicText(
+                b.marker,
+                style = body.copy(color = C.faint, textAlign = if (numbered) TextAlign.End else TextAlign.Start),
+                modifier = Modifier.width(if (numbered) 26.dp else 16.dp).padding(end = if (numbered) 6.dp else 0.dp),
+            )
+            RichText(inlineOf(b.text), body, Modifier.weight(1f))
+        }
+        // ```visual Title: an interactive card (Intelligent UI), not code.
+        is Block.Code -> if (b.lang.substringBefore(' ').equals("visual", ignoreCase = true)) {
+            // (Its code is only needed whole.)
+            VisualCard(b.lang.substringAfter(' ', "").trim(), if (b.closed) b.text else "", b.closed)
+        } else Box(
+            Modifier.fillMaxWidth()
+                .background(C.code, RoundedCornerShape(Radius.sm))
+                .border(1.dp, C.line, RoundedCornerShape(Radius.sm)),
+        ) {
+            Column {
+                CodeHeader(b.lang, b.text)
+                BasicText(
+                    b.text,
+                    style = style(12.5.sp, C.muted, lineHeight = 19.sp, mono = true),
+                    softWrap = false,
+                    modifier = Modifier.horizontalScroll(rememberScrollState()).padding(12.dp),
                 )
-                is Block.Item -> Row(Modifier.padding(start = (b.depth * 16).dp)) {
-                    // Numbers line up whether they have one digit or two.
-                    val numbered = b.marker != "•"
-                    BasicText(
-                        b.marker,
-                        style = body.copy(color = C.faint, textAlign = if (numbered) TextAlign.End else TextAlign.Start),
-                        modifier = Modifier.width(if (numbered) 26.dp else 16.dp).padding(end = if (numbered) 6.dp else 0.dp),
-                    )
-                    RichText(inline(b.text), body, Modifier.weight(1f))
-                }
-                // ```visual Title: an interactive card (Intelligent UI), not code.
-                is Block.Code -> if (b.lang.substringBefore(' ').equals("visual", ignoreCase = true)) {
-                    VisualCard(b.lang.substringAfter(' ', "").trim(), b.text, b.closed)
-                } else Box(
-                    Modifier.fillMaxWidth()
-                        .background(C.code, RoundedCornerShape(Radius.sm))
-                        .border(1.dp, C.line, RoundedCornerShape(Radius.sm)),
-                ) {
-                    Column {
-                        CodeHeader(b.lang, b.text)
-                        BasicText(
-                            b.text,
-                            style = style(12.5.sp, C.muted, lineHeight = 19.sp, mono = true),
-                            softWrap = false,
-                            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(12.dp),
-                        )
-                    }
-                }
-                is Block.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
-                    Box(Modifier.width(3.dp).fillMaxHeight().background(C.accent, RoundedCornerShape(2.dp)))
-                    Markdown(b.text, Modifier.padding(start = 12.dp), C.muted, size)
-                }
-                is Block.Table -> Box(Modifier.horizontalScroll(rememberScrollState())) {
-                    Column(
-                        Modifier.width(IntrinsicSize.Max).clip(RoundedCornerShape(Radius.sm)).border(1.dp, C.lineStrong, RoundedCornerShape(Radius.sm)),
-                    ) {
-                        val cols = b.rows.maxOf { it.size }
-                        val cellStyle = { r: Int -> style(13.5.sp, C.text, if (r == 0) FontWeight.SemiBold else FontWeight.Normal, 20.sp) }
-                        // One width per column, from its widest cell (each row used to size its own
-                        // cells, so the columns didn't line up from one row to the next).
-                        val measurer = rememberTextMeasurer()
-                        val density = LocalDensity.current
-                        val widths = remember(b.rows, density) {
-                            (0 until cols).map { c ->
-                                val widest = b.rows.indices.maxOf { r ->
-                                    measurer.measure(inline(b.rows[r].getOrElse(c) { "" }), cellStyle(r), softWrap = false).size.width
-                                }
-                                with(density) { (widest.toDp() + 22.dp).coerceIn(72.dp, 240.dp) }
-                            }
-                        }
-                        b.rows.forEachIndexed { r, row ->
-                            Row(Modifier.height(IntrinsicSize.Min).background(if (r == 0) C.elevated else Color.Transparent)) {
-                                for (c in 0 until cols) {
-                                    if (c > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(C.line))
-                                    RichText(
-                                        inline(row.getOrElse(c) { "" }),
-                                        cellStyle(r),
-                                        Modifier.width(widths[c]).padding(horizontal = 11.dp, vertical = 7.dp),
-                                    )
-                                }
-                            }
-                            if (r < b.rows.size - 1) Box(Modifier.fillMaxWidth().height(1.dp).background(C.lineStrong))
-                        }
-                    }
-                }
-                Block.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(C.line))
             }
-        } }
+        }
+        is Block.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
+            Box(Modifier.width(3.dp).fillMaxHeight().background(C.accent, RoundedCornerShape(2.dp)))
+            Markdown(b.text, Modifier.padding(start = 12.dp), C.muted, size)
+        }
+        is Block.Table -> Box(Modifier.horizontalScroll(rememberScrollState())) {
+            Column(
+                Modifier.width(IntrinsicSize.Max).clip(RoundedCornerShape(Radius.sm)).border(1.dp, C.lineStrong, RoundedCornerShape(Radius.sm)),
+            ) {
+                val cols = b.rows.maxOf { it.size }
+                val cellStyle = { r: Int -> style(13.5.sp, C.text, if (r == 0) FontWeight.SemiBold else FontWeight.Normal, 20.sp) }
+                // One width per column, from its widest cell (each row used to size its own
+                // cells, so the columns didn't line up from one row to the next).
+                val measurer = rememberTextMeasurer()
+                val density = LocalDensity.current
+                val widths = remember(b.rows, density) {
+                    (0 until cols).map { c ->
+                        val widest = b.rows.indices.maxOf { r ->
+                            measurer.measure(inlineOf(b.rows[r].getOrElse(c) { "" }), cellStyle(r), softWrap = false).size.width
+                        }
+                        with(density) { (widest.toDp() + 22.dp).coerceIn(72.dp, 240.dp) }
+                    }
+                }
+                b.rows.forEachIndexed { r, row ->
+                    Row(Modifier.height(IntrinsicSize.Min).background(if (r == 0) C.elevated else Color.Transparent)) {
+                        for (c in 0 until cols) {
+                            if (c > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(C.line))
+                            RichText(
+                                inlineOf(row.getOrElse(c) { "" }),
+                                cellStyle(r),
+                                Modifier.width(widths[c]).padding(horizontal = 11.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                    if (r < b.rows.size - 1) Box(Modifier.fillMaxWidth().height(1.dp).background(C.lineStrong))
+                }
+            }
+        }
+        Block.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(C.line))
     }
 }
 

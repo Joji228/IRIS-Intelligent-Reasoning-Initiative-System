@@ -60,7 +60,17 @@ fun SettingsPage(vm: IrisViewModel, page: String, back: () -> Unit) {
     }
 }
 
-private fun when_(ms: Long?): String = ms?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)) } ?: "—"
+private fun when_(ms: Long?): String {
+    if (ms == null) return "—"
+    val today = startOfDay(System.currentTimeMillis())
+    val day = when (startOfDay(ms)) {
+        today -> "today"
+        startOfDay(today + 36 * 3_600_000L) -> "tomorrow"
+        startOfDay(today - 12 * 3_600_000L) -> "yesterday"
+        else -> android.text.format.DateFormat.format("EEE d MMM", ms).toString()
+    }
+    return "$day ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(ms))}"
+}
 
 @Composable
 private fun Empty(text: String) = Card { Hint(text) }
@@ -95,7 +105,7 @@ private fun RoutinesPage(vm: IrisViewModel, back: () -> Unit) {
     Page("Routines", back, action = {
         IconButton(Lucide.Plus, { editing = Routine("", vm.orderedAgents.firstOrNull()?.id.orEmpty(), schedule = "daily 08:00") }, C.accentHi)
     }) {
-        item { Hint("Things agents do on a schedule. A task wakes the agent; a command runs without the AI and only wakes it when something fails. Agents can create these too.") }
+        item { Hint("What agents do on a schedule. You can also just ask one: \"check my site every morning at 8\".") }
         val list = routines
         when {
             list == null -> item { Loading() }
@@ -104,7 +114,7 @@ private fun RoutinesPage(vm: IrisViewModel, back: () -> Unit) {
                 val agent = vm.agent(r.agentId)
                 Card {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Orb(agent, 30.dp)
+                        Orb(agent, 30.dp, still = true)
                         Column(Modifier.weight(1f)) {
                             Txt(r.name, 15.sp, C.text, FontWeight.SemiBold, maxLines = 2)
                             Txt("${agent?.name ?: "?"} · ${r.schedule}", 12.5.sp, C.faint, mono = false, maxLines = 2)
@@ -236,7 +246,7 @@ private fun SkillsPage(vm: IrisViewModel, back: () -> Unit) {
         return
     }
     Page("Skills", back, action = { IconButton(Lucide.Plus, { editing = null to Skill("") }, C.accentHi) }) {
-        item { Hint("How-tos the team saved (skills/<name>/SKILL.md on the server). Agents see the names and load the instructions when a job needs them.") }
+        item { Hint("How-tos the team saved. Agents open one when a job needs it.") }
         val list = skills
         when {
             list == null -> item { Loading() }
@@ -267,7 +277,7 @@ private fun ConnectionsPage(vm: IrisViewModel, back: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { vm.attempt { mcp() }?.let { servers = it } }
     Page("Connected services", back) {
-        item { Hint("Services agents can use through MCP. Iris and agents with the Connections ability get their tools; calls that change something ask you first. Add or edit them on the server.") }
+        item { Hint("Services agents can use (MCP). Anything that changes something asks you first. Add or edit them on the server.") }
         val list = servers
         when {
             list == null -> item { Loading() }
@@ -327,7 +337,7 @@ private fun ActivityPage(vm: IrisViewModel, back: () -> Unit) {
                     else -> e.status to C.accentHi
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Orb(vm.agent(e.agentId), 24.dp)
+                    Orb(vm.agent(e.agentId), 24.dp, still = true)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Txt(e.summary.ifEmpty { e.tool }, 13.5.sp, C.text, maxLines = 2)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -350,8 +360,8 @@ private fun DevicesPage(vm: IrisViewModel, back: () -> Unit) {
     var devices by remember { mutableStateOf<List<Device>?>(null) }
     suspend fun load() { vm.attempt { devices() }?.let { devices = it } }
     LaunchedEffect(Unit) { load() }
-    Page("Paired devices", back) {
-        item { Hint("Everything that can reach your agents. Remove a lost phone or an old browser here: it's signed out right away.") }
+    Page("Devices & remote access", back) {
+        item { Hint("Everything that can reach your agents. A device you remove is signed out right away.") }
         val list = devices
         if (list == null) item { Loading() } else items(list, key = { it.id }) { d ->
             val me = d.name == vm.deviceName && !d.local
@@ -367,7 +377,7 @@ private fun DevicesPage(vm: IrisViewModel, back: () -> Unit) {
                             if (me) Badge("This phone", C.accentHi)
                             if (d.local) Badge("The server", C.faint)
                         }
-                        Txt("Added ${when_(d.createdAt)} · seen ${d.lastSeenAt?.let { relativeTime(it) } ?: "never"}", 12.sp, C.faint, maxLines = 2)
+                        Txt("Seen ${d.lastSeenAt?.let { relativeTime(it) } ?: "never"} · added ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(d.createdAt))}", 12.sp, C.faint, maxLines = 2)
                     }
                     if (!d.local) {
                         IconButton(Lucide.Trash, {
@@ -385,6 +395,7 @@ private fun DevicesPage(vm: IrisViewModel, back: () -> Unit) {
                 }
             }
         }
+        item { Links(vm, Triple("remote", "Pair a device, relay link", Lucide.QrCode)) }
     }
 }
 
@@ -406,7 +417,7 @@ private fun RemotePage(vm: IrisViewModel, back: () -> Unit) {
         item {
             val l = link
             Card {
-                CardTitle("I.R.I.S. Link", "Your server keeps one outgoing, end-to-end encrypted connection to your relay. Nothing on the server is open to the internet.")
+                CardTitle("I.R.I.S. Link", "How devices reach your server: encrypted end to end, with nothing on the server open to the internet.")
                 if (l == null) Loading() else {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Dot(if (l.connected) C.success else C.danger)
@@ -414,7 +425,7 @@ private fun RemotePage(vm: IrisViewModel, back: () -> Unit) {
                     }
                     Txt(l.url, 12.5.sp, C.muted, mono = true)
                     Txt(l.loginUser?.let { "Browser sign-in: $it" } ?: "No browser sign-in set", 12.5.sp, C.faint)
-                    Hint("Turning the link off, the relay address and the sign-in are changed on the server (this phone talks through the link).")
+                    Hint("The link, its address and the sign-in are changed on the server.")
                 }
             }
         }
@@ -449,7 +460,7 @@ private fun RemotePage(vm: IrisViewModel, back: () -> Unit) {
 private fun ProvidersPage(vm: IrisViewModel, back: () -> Unit) {
     LaunchedEffect(Unit) { vm.loadModelSettings() }
     Page("AI providers", back) {
-        item { Hint("API keys never leave the server, so providers are added and changed there. The default model is picked in Models.") }
+        item { Hint("API keys never leave the server, so providers are added and changed there.") }
         items(vm.providers.toList(), key = { it.id }) { p ->
             Card {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -470,7 +481,7 @@ private fun AccountsPage(vm: IrisViewModel, back: () -> Unit) {
     var accounts by remember { mutableStateOf<List<VaultAccount>?>(null) }
     LaunchedEffect(Unit) { accounts = vm.attempt { vault() }.orEmpty() }
     Page("Saved logins", back) {
-        item { Hint("Logins agents may use in their browser, only on that account's own site. Passwords stay encrypted on the server and never reach this phone; add or change them there.") }
+        item { Hint("Logins agents may use, each only on its own site. Passwords stay encrypted on the server; add or change them there.") }
         val list = accounts
         when {
             list == null -> item { Loading() }

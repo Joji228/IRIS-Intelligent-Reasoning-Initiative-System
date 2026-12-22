@@ -19,8 +19,8 @@ android {
         targetSdk = 36
         // versionCode only ever goes up (Android refuses to install a lower one over the
         // app already on the phone); versionName is what the user sees.
-        versionCode = 32
-        versionName = "0.4.4"
+        versionCode = 33
+        versionName = "0.4.5"
     }
 
     // Release signing comes from keystore.properties next to this folder's settings file,
@@ -47,7 +47,10 @@ android {
     }
 
     buildTypes {
+        // Whether a relay on this computer may be used over plain http (never in the published app).
+        debug { buildConfigField("boolean", "LOCAL_RELAY", "true") }
         release {
+            buildConfigField("boolean", "LOCAL_RELAY", "false")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -61,6 +64,15 @@ android {
                 )
             }
             signingConfig = releaseKey ?: signingConfigs.getByName("debug")
+        }
+        // The release build as it ships, but able to talk to a made-up server on this computer
+        // (tools/fake-server.mjs): for looking at screens and measuring speed. Never published.
+        create("preview") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".preview"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+            buildConfigField("boolean", "LOCAL_RELAY", "true")
         }
     }
 

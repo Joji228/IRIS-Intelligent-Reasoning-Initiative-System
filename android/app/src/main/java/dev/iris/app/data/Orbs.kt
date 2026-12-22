@@ -7,15 +7,57 @@ package dev.iris.app.data
 const val SLEEP_AFTER = 10 * 60_000L
 
 enum class OrbState {
-    Idle, Sleeping, Thinking, Searching, Reading, Working, Team, Reviewing, Waiting, Designing,
+    Idle, Sleeping, Thinking, Searching, Reading, Working, Team, Reviewing, Compacting, Waiting, Designing,
     Celebrate, Failed, Unread, Spawn, Spin;
 
     /** Doing something (rings spin, a chip shows the step). */
     val busy get() = this !in setOf(Idle, Sleeping, Unread, Celebrate, Failed, Spawn)
 }
 
+/**
+ * A small thing an orb with nothing to do does now and then: a movement (Orb.kt; some are faces
+ * only), how long it takes, the faces it makes on the way [when in ms, which face], and how
+ * often it comes up against the others. Between them it rests.
+ */
+class Act(val name: String, val ms: Int, val weight: Float, vararg val faces: Pair<Int, String>)
+
+val ACTS = listOf(
+    Act("blink", 260, 9f),
+    Act("blink2", 520, 3f),
+    Act("look", 2400, 4f, 0 to "glanceLeft", 900 to "glanceRight", 1900 to "neutral"),
+    Act("wonder", 2600, 2f, 0 to "upRight", 1100 to "upLeft", 2100 to "soft"),
+    Act("drift", 4200, 2f),
+    Act("tilt", 1800, 3f, 0 to "curious"),
+    Act("twinkle", 1100, 2f),
+    Act("orbit", 1900, 2.5f, 0 to "glanceRight", 300 to "lookDown", 750 to "glanceLeft", 1200 to "lookUp", 1650 to "neutral"),
+    Act("hop", 900, 1.5f, 0 to "happy"),
+    Act("hula", 2400, 1.5f, 0 to "happy", 1900 to "proud"),
+    Act("peek", 2100, 1.5f, 0 to "neutral", 500 to "glanceLeft", 980 to "glanceRight", 1450 to "wide"),
+    Act("spin", 1300, 1.5f, 0 to "neutral", 440 to "happy"),
+    Act("comet", 1500, 1.5f, 0 to "upLeft", 550 to "lookUp", 850 to "upRight", 1300 to "starry"),
+    Act("hum", 2600, 1.2f, 0 to "bliss", 2100 to "happy"),
+    Act("yawn", 2500, 1f, 0 to "drowsy", 650 to "squeezed", 1750 to "drowsy", 2200 to "soft"),
+    Act("doze", 2900, 0.8f, 0 to "drowsy", 900 to "asleep", 1920 to "wide", 2550 to "neutral"),
+    Act("sneeze", 1300, 0.5f, 0 to "worried", 380 to "squeezed", 780 to "dazed", 1100 to "neutral"),
+)
+
+private fun acts(vararg names: String) = ACTS.filter { it.name in names }
+
+/** With a reply to read: it tries to catch your eye. */
+val NUDGES = listOf(Act("nudge", 1100, 5f, 0 to "wide", 600 to "happy")) + acts("hop", "blink")
+
+/** When it's tapped. */
+val POKES = listOf(Act("squish", 750, 5f, 0 to "squeezed", 220 to "happy")) + acts("hop", "spin", "hula", "sneeze")
+
+/** Picks an act; [x] is a random number from 0 to 1. */
+fun pickAct(from: List<Act>, x: Float): Act {
+    var left = x * from.sumOf { it.weight.toDouble() }.toFloat()
+    for (a in from) { left -= a.weight; if (left <= 0) return a }
+    return from[0]
+}
+
 private val SEARCH = setOf(
-    "web_search", "web_fetch", "search_chats", "code_search", "search_apps", "browser_open", "browser_click",
+    "web_search", "web_fetch", "search_chats", "search_files", "code_search", "search_apps", "browser_open", "browser_click",
     "browser_type", "browser_scroll", "browser_back", "browser_login",
 )
 private val READ = setOf(
@@ -43,7 +85,8 @@ fun orbState(
     if (activity != null || working) {
         val a = activity ?: "thinking"
         return when {
-            a == "thinking" || a == "compacting" -> OrbState.Thinking
+            a == "thinking" || a == "writing" -> OrbState.Thinking
+            a == "compacting" -> OrbState.Compacting
             a == "reviewing" -> OrbState.Reviewing
             a == "designing" -> OrbState.Designing
             a in TEAM -> OrbState.Team
@@ -64,6 +107,11 @@ private val BY_TOOL = mapOf(
     "read_file" to listOf("Reading files…", "Looking it over…"),
     "list_files" to listOf("Looking at files…"),
     "write_file" to listOf("Writing it down…", "Saving a file…"),
+    "edit_file" to listOf("Making a change…", "Editing a file…"),
+    "search_files" to listOf("Searching the files…"),
+    "check_command" to listOf("Checking on a command…"),
+    "update_plan" to listOf("Making a plan…"),
+    "retrying" to listOf("No answer yet, trying again…"),
     "run_command" to listOf("Running a command…", "Checking the output…"),
     "view_image" to listOf("Looking at the picture…"),
     "memory" to listOf("Making a note…"),
@@ -126,7 +174,7 @@ fun phrases(state: OrbState, activity: String?): List<String> {
         OrbState.Sleeping -> listOf("Zzz…")
         OrbState.Idle -> emptyList()
         OrbState.Thinking ->
-            if (a == "compacting") BY_TOOL.getValue("compacting")
+            if (a == "writing") listOf("Writing…")
             else listOf("Thinking…", "Mulling it over…", "Piecing it together…", "Working it out…")
         else -> BY_TOOL[a]
             ?: if (a.startsWith("mcp__")) listOf("Using ${a.removePrefix("mcp__").substringBefore("__")}…")

@@ -2,11 +2,13 @@
 
 package dev.iris.app.data
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNamingStrategy
 
+// (@Immutable: nothing here changes once made, so a screen skips what is still equal.)
 // Mirrors the engine's JSON (crates/core/src/model.rs) the same way app/src/lib/types.ts does.
 
 val irisJson = Json {
@@ -16,6 +18,7 @@ val irisJson = Json {
     namingStrategy = JsonNamingStrategy.SnakeCase
 }
 
+@Immutable
 @Serializable
 data class Agent(
     val id: String,
@@ -39,6 +42,7 @@ data class Agent(
 
 const val MAX_AGENTS = 10
 
+@Immutable
 @Serializable
 data class ToolStep(
     val id: String,
@@ -54,6 +58,7 @@ data class ToolStep(
     val finishedAt: Long? = null,
 )
 
+@Immutable
 @Serializable
 data class Round(
     val reasoning: String = "",
@@ -61,6 +66,7 @@ data class Round(
     val tools: List<ToolStep> = emptyList(),
 )
 
+@Immutable
 @Serializable
 data class Attachment(
     val id: String,
@@ -71,6 +77,7 @@ data class Attachment(
     val kind: String = "file",
 )
 
+@Immutable
 @Serializable
 data class Message(
     val id: String,
@@ -103,7 +110,13 @@ data class Thread(
 )
 
 @Serializable
-data class ThreadDetail(val thread: Thread, val messages: List<Message> = emptyList(), val running: Boolean = false)
+data class ThreadDetail(
+    val thread: Thread,
+    val messages: List<Message> = emptyList(),
+    val running: Boolean = false,
+    /** How many messages there are before these. */
+    val older: Int = 0,
+)
 
 @Serializable
 data class QueuedMessage(
@@ -133,6 +146,8 @@ data class PendingApproval(
     val createdAt: Long = 0,
     /** More to review before deciding: a code change's diff. */
     val detail: String? = null,
+    /** Why this one asks although most run by themselves ("It deletes files."). */
+    val reason: String? = null,
 )
 
 @Serializable
@@ -172,7 +187,27 @@ data class ChatPreview(
     val role: String = "assistant",
     val text: String = "",
     val createdAt: Long = 0,
+    /** It ends on a question. Missing on engines that can't edit messages yet either. */
+    val question: Boolean? = null,
 )
+
+/** A message found by the chat search; the words that matched sit between « and ». */
+@Serializable
+data class SearchHit(
+    val messageId: String,
+    val threadId: String = "",
+    val agentId: String,
+    val agentName: String = "",
+    val role: String = "",
+    val createdAt: Long = 0,
+    val snippet: String = "",
+)
+
+/** An older part of a chat being summarized, or ([active] false) just done. */
+data class Compacting(val active: Boolean, val summarized: Int = 0)
+
+/** What is left at the AI provider. */
+data class Credit(val text: String, val low: Boolean, val noKey: Boolean = false)
 
 @Serializable
 data class Status(
@@ -393,13 +428,33 @@ val ABILITY_GROUPS = listOf(
     AbilityGroup("files", "Files", "Read and write files in its own folder on the server.", listOf("files"), false),
     AbilityGroup("computer", "Computer control", "Run PowerShell commands, check updates, install or remove apps, restart.", listOf("shell", "system"), true),
     AbilityGroup("code", "Develop I.R.I.S.", "Read and change the app's own code. Every change shows you the diff and asks first.", listOf("dev"), true),
-    AbilityGroup("connections", "Connections", "Tools from services connected in Settings → Connected services (MCP servers).", listOf("mcp"), true),
+    AbilityGroup("connections", "Connections", "Tools from services connected in Settings → Web & services (MCP servers).", listOf("mcp"), true),
 )
 
 const val BUILT_IN_ABILITIES =
     "web search and pages, a browser, date and time, routines, the team (talking to other agents and Iris), models and settings"
 
 /** 1234 → "1.2k", 1_500_000 → "1.5M". */
+/** The context windows of models known by name (app/src/lib/format.ts). */
+fun knownContextWindow(model: String): Long? {
+    val m = model.lowercase()
+    return when {
+        m.startsWith("deepseek-flash") || m.startsWith("deepseek-v4") || m == "deepseek-chat" || m == "deepseek-reasoner" -> 1_000_000
+        m.startsWith("gemini") -> 1_000_000
+        m.startsWith("gpt-5") -> 400_000
+        m.startsWith("claude") -> 200_000
+        m.startsWith("gpt-4o") || m.startsWith("gpt-4.1") || m.startsWith("o3") || m.startsWith("o4") -> 128_000
+        else -> null
+    }
+}
+
+/** Where an agent's chat gets its older messages summarized by itself (tokens of context). */
+fun compactAtFor(agent: Agent, c: Compaction?, window: Long?): Long {
+    val chosen = if (c == null) 64_000 else if (agent.role == "main") c.main else c.other
+    val w = window ?: 32_000
+    return minOf(chosen, if (w >= 256_000) w * 85 / 100 else w * 60 / 100).coerceAtLeast(1)
+}
+
 fun formatTokens(n: Long): String = when {
     n >= 1_000_000 -> "%.2f".format(n / 1_000_000.0).trimEnd('0').trimEnd('.') + "M"
     n >= 1_000 -> "%.1f".format(n / 1_000.0).trimEnd('0').trimEnd('.') + "k"

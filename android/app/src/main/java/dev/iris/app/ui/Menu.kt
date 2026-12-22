@@ -4,10 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -56,7 +53,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -139,17 +135,22 @@ class MenuItem(
 
 /** A sheet of actions: the phone's take on the desktop's right-click menus. */
 fun Overlays.menu(title: String?, items: List<MenuItem>) = show { dismiss ->
-    var armed by remember { mutableStateOf<MenuItem?>(null) }
-    val haptics = LocalHapticFeedback.current
     if (title != null) SheetTitle(title)
+    MenuRows(items, dismiss)
+}
+
+@Composable
+fun MenuRows(items: List<MenuItem>, dismiss: () -> Unit) {
+    var armed by remember { mutableStateOf<String?>(null) }
+    val haptics = LocalHapticFeedback.current
     for (item in items) {
-        val isArmed = armed === item
+        val isArmed = armed == item.label
         Row(
             Modifier.fillMaxWidth().alpha(if (item.enabled) 1f else 0.4f)
                 .press(item.enabled) {
                     if (item.confirm != null && !isArmed) {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        armed = item
+                        armed = item.label
                     } else {
                         dismiss()
                         item.action()
@@ -201,7 +202,7 @@ fun SheetTitle(text: String) =
 
 /** Tap, plus long-press with a haptic tick (opens an item's menu). */
 @OptIn(ExperimentalFoundationApi::class)
-fun Modifier.pressLong(onLong: () -> Unit, onClick: () -> Unit): Modifier = composed {
+fun Modifier.pressLong(onLong: () -> Unit, longLabel: String? = null, onClick: () -> Unit): Modifier = composed {
     val haptics = LocalHapticFeedback.current
     val source = remember { MutableInteractionSource() }
     // The same dim as [press].
@@ -209,6 +210,7 @@ fun Modifier.pressLong(onLong: () -> Unit, onClick: () -> Unit): Modifier = comp
         .combinedClickable(
             interactionSource = source,
             indication = null,
+            onLongClickLabel = longLabel,
             onLongClick = {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 onLong()

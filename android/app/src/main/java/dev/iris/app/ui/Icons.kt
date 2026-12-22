@@ -241,6 +241,10 @@ object Lucide {
         "M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z",
         circle(12f, 13f, 3f),
     )
+    val ListChecks get() = icon("list-checks", "M13 5h8", "M13 12h8", "M13 19h8", "m3 17 2 2 4-4", "m3 7 2 2 4-4")
+    val Circle get() = icon("circle", circle(12f, 12f, 9f))
+    val CircleSlash get() = icon("circle-slash", circle(12f, 12f, 9f), "M9 15 15 9")
+    val ArrowUpRight get() = icon("arrow-up-right", "M7 7h10v10", "M7 17 17 7")
     val Brain get() = icon(
         "brain",
         "M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z",

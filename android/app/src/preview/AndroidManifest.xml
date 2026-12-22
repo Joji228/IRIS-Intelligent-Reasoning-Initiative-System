@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Preview builds only (see app/build.gradle.kts): the release app, plus plain http to this computer. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <application android:networkSecurityConfig="@xml/network_security_config">
+        <!-- Lets the frame-time tools look inside this build. -->
+        <profileable android:shell="true" tools:targetApi="29" />
+    </application>
+</manifest>

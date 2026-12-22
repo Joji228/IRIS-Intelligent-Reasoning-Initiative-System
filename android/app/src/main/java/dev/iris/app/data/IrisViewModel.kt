@@ -6,6 +6,7 @@ import android.provider.Settings
 import dev.iris.app.BuildConfig
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -17,21 +18,32 @@ import dev.iris.app.link.LinkCredentials
 import dev.iris.app.link.LinkState
 import dev.iris.app.link.SignIn
 import dev.iris.app.link.signInOnce
+import dev.iris.app.link.watchNetwork
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 
 enum class Conn { SignIn, Starting, Online, Reconnecting }
 
@@ -41,6 +53,8 @@ sealed interface Screen {
     /** Settings: the list ([page] null) or one section. */
     data class Settings(val page: String? = null) : Screen
     data class AgentEdit(val agentId: String) : Screen
+    /** Looking for words in every chat. */
+    data object Search : Screen
     /** A voice call with an agent (the call itself lives in [IrisViewModel.call]). */
     data class Call(val agentId: String) : Screen
 }
@@ -61,6 +75,7 @@ object Prefixes {
 
 class IrisViewModel(app: Application) : AndroidViewModel(app) {
     private val store = CredentialStore(app)
+    private val uiPrefs = app.getSharedPreferences("iris-ui", android.content.Context.MODE_PRIVATE)
 
     var conn by mutableStateOf(Conn.Starting)
         private set
@@ -96,7 +111,7 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
     /** Replies in progress, by thread. */
     val running = mutableStateMapOf<String, RunInfo>()
     /** Chats being compacted right now, by thread id. */
-    val compacting = mutableStateMapOf<String, Boolean>()
+    val compacting = mutableStateMapOf<String, Compacting>()
     val approvals = mutableStateMapOf<String, PendingApproval>()
     val queues = mutableStateMapOf<String, List<QueuedMessage>>()
     val recent = mutableStateListOf<Thread>()
@@ -108,6 +123,12 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
     val problems = mutableStateListOf<Problem>()
     /** Agents with a reply the user hasn't opened yet: their orbs nudge. */
     val unread = mutableStateMapOf<String, Boolean>()
+    /** Text typed in a chat and not sent yet, by agent. */
+    val drafts = mutableStateMapOf<String, String>()
+    /** The search as it was left: its words, whose chats, and what it found (null: nothing asked yet). */
+    var searchWords by mutableStateOf("")
+    var searchIn by mutableStateOf("")
+    var found by mutableStateOf<Pair<String, List<SearchHit>>?>(null)
     /** The user has been away a while: idle orbs doze until they're back. */
     var sleepy by mutableStateOf(false)
         private set
@@ -120,8 +141,26 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
     /** The model provider answers (the engine pings it). */
     var providerOnline by mutableStateOf(true)
         private set
-    var balance by mutableStateOf<String?>(null)
+    /** What is left at the AI provider; null when there is nothing to show. */
+    var credit by mutableStateOf<Credit?>(null)
         private set
+    /** Messages of the open chat before the ones loaded, and whether some are on their way. */
+    var older by mutableIntStateOf(0)
+        private set
+    var loadingOlder by mutableStateOf(false)
+        private set
+    /** A message the open chat should go to (picked in the search). */
+    var jumpTo by mutableStateOf<String?>(null)
+    /** The server can take back and re-answer the latest message. */
+    var canEditMessages by mutableStateOf(false)
+        private set
+    /** Show all of the model's thinking instead of one line (kept on this phone). */
+    var fullThinking by mutableStateOf(uiPrefs.getBoolean("full_thinking", false))
+        private set
+    fun showFullThinking(on: Boolean) {
+        fullThinking = on
+        uiPrefs.edit().putBoolean("full_thinking", on).apply()
+    }
     var contextWindow by mutableStateOf<Long?>(null)
         private set
     var defaultModel by mutableStateOf<DefaultModel?>(null)
@@ -130,8 +169,8 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
     var compaction by mutableStateOf<Compaction?>(null)
     /** Settings → Usage: "tokens", "money" or "both", remembered on this phone. */
     var usageMode: String
-        get() = getApplication<Application>().getSharedPreferences("iris-ui", android.content.Context.MODE_PRIVATE).getString("usage_mode", "both") ?: "both"
-        set(v) { getApplication<Application>().getSharedPreferences("iris-ui", android.content.Context.MODE_PRIVATE).edit().putString("usage_mode", v).apply() }
+        get() = uiPrefs.getString("usage_mode", "both") ?: "both"
+        set(v) { uiPrefs.edit().putString("usage_mode", v).apply() }
     /** How hard agents without their own level think ("" until loaded). */
     var reasoningDefault by mutableStateOf("")
     val providers = mutableStateListOf<Provider>()
@@ -167,18 +206,20 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
     fun isRunning(threadId: String?) = threadId != null && running.containsKey(threadId)
     fun activityOf(agentId: String) = running.values.firstOrNull { it.agentId == agentId }?.activity
     /** The step an agent is on, in words ("Searching the web for “…”"). */
-    fun detailOf(agentId: String) = running.values.firstOrNull { it.agentId == agentId }?.detail.orEmpty()
+    private fun detailOf(agentId: String) = running.values.firstOrNull { it.agentId == agentId }?.detail.orEmpty()
 
-    /** What a busy agent is doing, in plain words ("Searching the web…"). */
+    /** What a busy agent is doing, in plain words: the exact step when there is one, "Writing…" once it answers. */
     fun statusLine(agentId: String): String {
         val activity = activityOf(agentId)
+        if (activity == "writing") return "Writing…"
+        if (activity != "waiting" && activity != "reviewing") detailOf(agentId).takeIf { it.isNotBlank() }?.let { return it }
         return phrases(orbState(activity, working = activity != null), activity).firstOrNull() ?: "Working…"
     }
 
-    /** Any touch: wakes dozing orbs. */
     /** A notification was tapped: open that agent's chat (now, or once connected). */
     fun openFromNotification(agentId: String) {
-        if (conn == Conn.Online && agents.any { it.id == agentId }) openAgent(agentId) else pendingOpen = agentId
+        // (The list from last time is there at once: the chat opens and fills in when connected.)
+        if (agents.any { it.id == agentId }) openAgent(agentId) else pendingOpen = agentId
     }
 
     // ---- voice calls -----------------------------------------------------------------------
@@ -276,24 +317,13 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
         if (id != null) problems.removeAll { it.id == id } else problems.clear()
     }
 
+    /** Any touch: wakes dozing orbs. */
     fun touched() {
         lastTouch = System.currentTimeMillis()
-        if (sleepy) sleepy = false
-    }
-
-    init {
-        // Ten minutes without a touch and idle orbs fall asleep.
-        viewModelScope.launch {
-            while (true) {
-                delay(20_000)
-                if (!sleepy && System.currentTimeMillis() - lastTouch > SLEEP_AFTER) sleepy = true
-            }
+        if (sleepy) {
+            sleepy = false
+            refreshBalance()
         }
-        viewModelScope.launch {
-            for (e in events) onEvent(e)
-        }
-        val saved = store.load()
-        if (saved != null) connect(saved) else conn = Conn.SignIn
     }
 
     // ---- sign-in ------------------------------------------------------------------
@@ -322,13 +352,47 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
         call?.hangUp()
         disconnect()
         api = null
-        store.forget()
+        forgetAll()
         signinError = ""
         conn = Conn.SignIn
         goHome()
     }
 
+    /** Nothing of this server stays on the phone. */
+    private fun forgetAll() {
+        store.forget()
+        store.putSecret(LAST_HOME, null)
+        drafts.clear()
+        uiPrefs.edit().remove(SEEN).apply()
+        seen.clear()
+        previews.clear()
+        unread.clear()
+        messages.clear()
+        thread = null
+        credit = null
+    }
+
+    /** The chat list as it last was (sealed on the phone), so the app opens on it instead of on a spinner. */
+    private fun showLastSeen() {
+        val last = store.secret(LAST_HOME)?.let { runCatching { irisJson.decodeFromString(LastHome.serializer(), it) }.getOrNull() } ?: return
+        replaceAll(agents, last.agents)
+        last.previews.forEach { previews[it.agentId] = it }
+    }
+
+    private fun keepLastSeen() {
+        val now = LastHome(agents.toList(), previews.values.toList())
+        viewModelScope.launch(Dispatchers.IO) {
+            // (Not after signing out in the meantime.)
+            if (store.load() != null) runCatching { store.putSecret(LAST_HOME, irisJson.encodeToString(LastHome.serializer(), now)) }
+        }
+    }
+
+    /** Stops listening for the phone changing networks. */
+    private var stopWatching = {}
+
     private fun disconnect() {
+        stopWatching()
+        stopWatching = {}
         linkWatch?.cancel()
         link?.stop()
         link = null
@@ -346,7 +410,7 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
             onSignedOut = { reason ->
                 viewModelScope.launch {
                     disconnect()
-                    store.forget()
+                    forgetAll()
                     signinError = reason
                     conn = Conn.SignIn
                     goHome()
@@ -355,6 +419,7 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
         )
         link = l
         api = IrisApi(l)
+        stopWatching = watchNetwork(getApplication()) { l.nudge(moved = true) }
         linkWatch = viewModelScope.launch {
             l.state.collect { s ->
                 linkState = s
@@ -402,6 +467,8 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
             val r = viewModelScope.async { api.recentThreads(30) }
             val p = viewModelScope.async { api.approvals() }
             val m = viewModelScope.async { runCatching { api.defaultModel() }.getOrNull() }
+            // (The open chat doesn't wait for the rest.)
+            chatAgentId?.let { id -> viewModelScope.launch { loadChat(id) } }
             replaceAll(agents, a.await())
             val status = s.await()
             running.clear()
@@ -420,7 +487,7 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
             // Opening the app looks on GitHub right away (the server allows one fresh look a minute).
             checkUpdate(refresh = true)
             pendingOpen?.let { id -> pendingOpen = null; if (agents.any { it.id == id }) openAgent(id) }
-            chatAgentId?.let { id -> if (agents.none { it.id == id }) goHome() else loadChat(id) }
+            chatAgentId?.let { id -> if (agents.none { it.id == id }) goHome() }
         } catch (e: Exception) {
             error(e)
         }
@@ -487,16 +554,29 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun refreshBalance() {
+    private var balanceAt = 0L
+
+    /** Checks what is left at the AI provider; a check that fails keeps the last amount. */
+    fun refreshBalance() {
         val api = api ?: return
+        val now = System.currentTimeMillis()
+        if (now - balanceAt < 10_000) return
+        balanceAt = now
         viewModelScope.launch {
-            runCatching {
-                val provider = api.providers().firstOrNull { it.id.contains("deepseek", true) && it.hasKey } ?: return@launch
-                val b = api.balance(provider.id)
+            val provider = defaultModel?.provider?.takeIf { it.isNotEmpty() } ?: return@launch
+            try {
+                val b = api.balance(provider)
                 // Same format as the desktop's CreditBadge.
                 val symbol = mapOf("USD" to "$", "CNY" to "¥", "EUR" to "€")[b.currency]
                 val value = b.total.toDoubleOrNull()?.let { "%.2f".format(it) } ?: b.total
-                balance = if (b.total.isEmpty()) null else if (symbol != null) "$symbol$value" else "$value ${b.currency}"
+                credit = if (b.total.isEmpty()) null else Credit(
+                    if (symbol != null) "$symbol$value" else "$value ${b.currency}",
+                    low = !b.available || (b.total.toDoubleOrNull() ?: 1.0) < 0.5,
+                )
+            } catch (e: ApiException) {
+                // 412: no key yet. 501: this provider has nothing to show.
+                if (e.status == 412) credit = Credit("Add an API key", low = true, noKey = true)
+                else if (e.status == 501) credit = null
             }
         }
     }
@@ -516,6 +596,7 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
 
     fun open(s: Screen) {
         if (s == Screen.Settings() && stack.none { it is Screen.Settings }) settingsScroll = LazyListState()
+        if (s == Screen.Search && s !in stack) { searchWords = ""; found = null }
         if (screen != s) stack.add(s)
     }
 
@@ -534,11 +615,12 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
         // From a chat, another chat replaces it; from anywhere else it goes on top.
         val target = Screen.Chat(agentId)
         if (screen is Screen.Chat) stack[stack.size - 1] = target else if (screen != target) stack.add(target)
-        unread.remove(agentId)
         if (!same) {
             thread = null
             messages.clear()
+            older = 0
         }
+        markRead(agentId)
         viewModelScope.launch { loadChat(agentId, seq) }
     }
 
@@ -546,16 +628,100 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
         val api = api ?: return
         loadingThread = true
         try {
-            val detail = api.chat(agentId)
+            // Back in a chat (the link was away for a while): as much of it as was on screen.
+            val shown = if (thread?.agentId == agentId) messages.size else 0
+            val detail = api.chat(agentId, shown.coerceIn(PAGE, 300))
             if (seq != openSeq || chatAgentId != agentId) return
             thread = detail.thread
-            replaceAll(messages, detail.messages)
+            // (It has everything that came in until now.)
+            incoming.clear()
+            // What didn't change stays the same object, so it isn't drawn again.
+            val had = messages.associateBy { it.id }
+            val list = detail.messages.map { m -> had[m.id]?.takeIf { it == m } ?: m }
+            if (list != messages.toList()) replaceAll(messages, list)
+            older = detail.older
+            if (viewing(agentId)) markRead(agentId)
         } catch (e: ApiException) {
             if (e.status == 404) {
                 if (seq == openSeq) goHome()
             } else error(e)
         } finally {
             if (seq == openSeq) loadingThread = false
+        }
+    }
+
+    /** Puts the messages before the ones shown on top. */
+    suspend fun loadOlder(count: Int = PAGE): Boolean {
+        val api = api ?: return false
+        val agentId = chatAgentId ?: return false
+        val first = messages.firstOrNull() ?: return false
+        if (older == 0 || loadingOlder) return false
+        loadingOlder = true
+        return try {
+            val detail = api.chat(agentId, count, first.id)
+            // Reloaded or left in the meantime: these no longer belong on top.
+            if (messages.firstOrNull()?.id != first.id) return false
+            messages.addAll(0, detail.messages)
+            older = detail.older
+            true
+        } catch (e: ApiException) {
+            // (Scrolling asks again; only say so when the user is waiting for a message.)
+            false
+        } finally {
+            loadingOlder = false
+        }
+    }
+
+    /** Opens an agent's chat at one message (from the search). */
+    fun openMessage(agentId: String, messageId: String) {
+        openAgent(agentId)
+        viewModelScope.launch {
+            val seq = openSeq
+            withTimeoutOrNull(20_000) { snapshotFlow { thread?.agentId == agentId && !loadingThread }.first { it } }
+            // Further back than what's loaded (ids sort by time): fetch up to there.
+            while (seq == openSeq && older > 0 && (messages.firstOrNull()?.id ?: "") > messageId) {
+                if (loadingOlder) delay(50) else if (!loadOlder(200)) break
+            }
+            if (seq != openSeq) return@launch
+            if (messages.any { it.id == messageId }) jumpTo = messageId else showToast("That message is no longer in the chat")
+        }
+    }
+
+    /** Loads a message with its steps' outputs in full (long ones come shortened). */
+    fun loadWhole(messageId: String) = launchCatching { api?.message(messageId)?.let(::upsertMessage) }
+
+    // ---- what is new -----------------------------------------------------------------
+
+    /** When the newest reply the user has seen was written, per agent (kept on this phone). */
+    private val seen: MutableMap<String, Long> = uiPrefs.getString(SEEN, null)
+        ?.let { runCatching { irisJson.decodeFromString<Map<String, Long>>(it) }.getOrNull() }.orEmpty().toMutableMap()
+
+    private fun viewing(agentId: String) = foreground && (screen as? Screen.Chat)?.agentId == agentId
+
+    private fun markSeen(agentId: String, at: Long) {
+        if (at <= (seen[agentId] ?: 0)) return
+        seen[agentId] = at
+        uiPrefs.edit().putString(SEEN, irisJson.encodeToString(seen.toMap())).apply()
+    }
+
+    /** The user is looking at this agent's chat: nothing in it is new anymore. */
+    private fun markRead(agentId: String) {
+        unread.remove(agentId)
+        val shown = if (thread?.agentId == agentId) messages.lastOrNull()?.createdAt ?: 0 else 0
+        markSeen(agentId, maxOf(previews[agentId]?.createdAt ?: 0, shown))
+    }
+
+    /** A chat's latest line, against what the user saw last: a reply from while the app was closed is new. */
+    private fun catchUp(p: ChatPreview) {
+        val id = p.agentId
+        if (isWorking(id)) return
+        when {
+            // The user wrote last, here or on another device: they know what came before.
+            viewing(id) || (p.role == "user" && !fromEngine(p.text)) -> markRead(id)
+            p.role != "assistant" || allClear(p.text) || unread[id] == true -> {}
+            // The first time on this phone there is nothing to compare with.
+            seen[id] == null -> markSeen(id, p.createdAt)
+            p.createdAt > (seen[id] ?: 0) -> unread[id] = true
         }
     }
 
@@ -596,6 +762,50 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Changes the user's latest message; the agent answers it again. False: nothing changed. */
+    suspend fun editMessage(message: Message, text: String): Boolean {
+        val api = api ?: return false
+        if (text.isBlank()) return false
+        val tid = message.threadId
+        return try {
+            // Still answering the old wording: that stops first.
+            if (isRunning(tid)) {
+                api.stop(tid)
+                withTimeoutOrNull(10_000) { snapshotFlow { isRunning(tid) }.first { !it } }
+            }
+            val posted = api.editMessage(tid, message.id, text)
+            if (thread?.id == tid) {
+                messages.removeAll { it.id > message.id && it.id != posted.assistantMessage?.id }
+                posted.userMessage?.let(::upsertMessage)
+                posted.assistantMessage?.let(::upsertMessage)
+            }
+            true
+        } catch (e: ApiException) {
+            error(e)
+            false
+        }
+    }
+
+    /** Approves this step, and from now on only the ones that could do damage ask. */
+    fun allowSafe(a: PendingApproval) {
+        decide(a.id, true)
+        val agent = agent(a.agentId) ?: return
+        // An agent that another one created follows its creator's setting.
+        val target = agent.createdBy.takeIf { it.isNotEmpty() }?.let(::agent) ?: agent
+        setAuto(target.id, "careful")
+    }
+
+    /** Which commands an agent runs without asking: "off", "careful" or "full". */
+    fun setAuto(agentId: String, mode: String) = patchAgent(
+        agentId, buildJsonObject { put("auto_approve", mode != "off"); put("auto_full", mode == "full") },
+    )
+
+    fun useReasoning(level: String) {
+        val before = reasoningDefault
+        reasoningDefault = level
+        viewModelScope.launch { reasoningDefault = attempt { putReasoning(level) }?.effort ?: before }
+    }
+
     fun stop() = thread?.id?.let { tid -> launchCatching { api?.stop(tid) } }
 
     fun regenerate() = thread?.id?.let { tid ->
@@ -630,21 +840,23 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
         if (thread?.agentId == agentId) {
             thread = detail.thread
             messages.clear()
+            older = 0
         }
-        showToast("${agent(agentId)?.name ?: "The"} chat cleared")
+        previews.remove(agentId)
+        showToast(agent(agentId)?.let { "${it.name}'s chat cleared" } ?: "Chat cleared")
     }
 
     // The engine announces the start and the result (the "compacting" event).
     // An older engine doesn't announce it, so then the result is confirmed here.
     private var compactAnnounced = 0
+    private var compactAsked = ""
     fun compactChat(agentId: String) = launchCatching {
         val announced = compactAnnounced
+        compactAsked = agentId
         val detail = api?.compactChat(agentId) ?: return@launchCatching
-        if (thread?.agentId == agentId) {
-            thread = detail.thread
-            replaceAll(messages, detail.messages)
-        }
-        if (compactAnnounced == announced) showToast("Chat compacted: older messages are summarized")
+        // (The messages themselves stay as they are.)
+        if (thread?.agentId == agentId) thread = detail.thread
+        if (compactAnnounced == announced) showToast("Older messages are summarized")
     }
 
     fun deleteAgent(agentId: String) = launchCatching {
@@ -661,6 +873,8 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
         val api = api ?: return null
         return try {
             api.block()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             error(e)
             null
@@ -690,11 +904,15 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    suspend fun loadModelSettings() {
-        attempt { defaultModel() }?.let { defaultModel = it; contextWindow = it.contextWindow }
-        attempt { reasoning() }?.let { reasoningDefault = it.effort }
+    suspend fun loadModelSettings() = coroutineScope {
+        launch { attempt { defaultModel() }?.let { defaultModel = it; contextWindow = it.contextWindow } }
+        launch { attempt { reasoning() }?.let { reasoningDefault = it.effort } }
+        // (An older engine without it: the menu falls back to the old fixed point.)
+        launch { quiet { compaction() }.getOrNull()?.let { compaction = it } }
         attempt { providers() }?.let { replaceAll(providers, it) }
     }
+
+    fun useModel(provider: String, model: String) { viewModelScope.launch { setDefaultModel(provider, model) } }
 
     suspend fun setDefaultModel(provider: String, model: String) {
         attempt { putDefaultModel(provider, model) }?.let {
@@ -720,24 +938,36 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
                 running.remove(tid)
                 if (thread?.id == tid) chatAgentId?.let { openAgent(it) }
             }
-            "message_created", "message_completed" -> e.field<Message>("message")?.let(::upsertMessage)
+            "message_created" -> e.field<Message>("message")?.let {
+                if (it.role == "user") if (it.content.startsWith(Prefixes.TASK)) handedOut += it.threadId else handedOut -= it.threadId
+                upsertMessage(it)
+            }
+            "message_completed" -> e.field<Message>("message")?.let {
+                dropIncoming(it.id)
+                upsertMessage(it)
+                if (allClear(it.content)) nothingNew += it.id
+            }
             "message_deleted" -> e.str("message_id")?.let { id -> messages.removeAll { it.id == id } }
             "message_delta" -> {
-                if (thread?.id != e.str("thread_id")) return
-                val i = messages.indexOfFirst { it.id == e.str("message_id") }
-                if (i < 0) return
-                val round = e["round"]?.jsonPrimitive?.int ?: 0
+                val tid = e.str("thread_id") ?: return
                 val content = e.str("content").orEmpty()
-                val reasoning = e.str("reasoning").orEmpty()
-                val m = messages[i]
-                val rounds = m.rounds.toMutableList()
-                while (rounds.size <= round) rounds.add(Round())
-                val r = rounds[round]
-                rounds[round] = r.copy(content = r.content + content, reasoning = r.reasoning + reasoning)
-                messages[i] = m.copy(rounds = rounds, content = m.content + content, reasoning = m.reasoning + reasoning)
+                // Its answer has begun (the engine only says "thinking").
+                if (content.isNotBlank()) running[tid]?.let { if (it.activity == "thinking") running[tid] = it.copy(activity = "writing") }
+                if (thread?.id != tid) return
+                val round = e["round"]?.jsonPrimitive?.int ?: 0
+                val waiting = incoming.getOrPut("${e.str("message_id")}/$round") { Incoming(e.str("message_id").orEmpty(), round) }
+                waiting.content += content
+                waiting.reasoning += e.str("reasoning").orEmpty()
+                if (flowing?.isActive != true) flowing = viewModelScope.launch {
+                    while (incoming.isNotEmpty()) {
+                        showIncoming()
+                        delay(FLOW_MS)
+                    }
+                }
             }
             "message_progress" -> {
                 if (thread?.id != e.str("thread_id")) return
+                dropIncoming(e.str("message_id").orEmpty())
                 val i = messages.indexOfFirst { it.id == e.str("message_id") }
                 val rounds = e.field<List<Round>>("rounds")
                 if (i >= 0 && rounds != null) messages[i] = messages[i].copy(rounds = rounds)
@@ -757,12 +987,23 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
             "compacting" -> {
                 compactAnnounced++
                 val tid = e.str("thread_id") ?: return
-                if (e.str("active") == "true") compacting[tid] = true
-                else {
+                val n = e.str("summarized")?.toIntOrNull() ?: 0
+                if (e.str("active") == "true") compacting[tid] = Compacting(true)
+                else if (n > 0 && thread?.id == tid) {
+                    // The open chat says so itself, for a few seconds.
+                    compacting[tid] = Compacting(false, n)
+                    viewModelScope.launch {
+                        delay(5000)
+                        if (compacting[tid]?.active == false) compacting.remove(tid)
+                    }
+                } else {
                     compacting.remove(tid)
-                    val n = e.str("summarized")?.toIntOrNull() ?: 0
-                    if (n > 0) showToast("${agent(e.str("agent_id").orEmpty())?.name ?: "The agent"}'s chat was compacted · $n older ${if (n == 1) "message" else "messages"} summarized")
+                    // (Only when it was asked for from the list: by itself it's no news.)
+                    if (n > 0 && compactAsked == e.str("agent_id")) {
+                        showToast("${agent(compactAsked)?.name ?: "The agent"}: $n older ${if (n == 1) "message" else "messages"} summarized")
+                    }
                 }
+                if (compacting[tid]?.active != true) compactAsked = ""
             }
             "run_finished" -> {
                 e.str("thread_id")?.let { running.remove(it) }
@@ -771,7 +1012,10 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
                     "complete" -> {
                         setMood(agentId, "happy", 2600)
                         // A reply in a chat that isn't on screen: the orb nudges until it's read.
-                        if (!(foreground && (screen as? Screen.Chat)?.agentId == agentId)) unread[agentId] = true
+                        // (Not for work Iris handed out, which she reports herself, or a check that found nothing.)
+                        val quiet = nothingNew.remove(e.str("message_id")) or (e.str("thread_id") in handedOut)
+                        if (!viewing(agentId) && !quiet) unread[agentId] = true
+                        else if (unread[agentId] != true) markSeen(agentId, System.currentTimeMillis())
                     }
                     "error" -> setMood(agentId, "sad", 4500)
                 }
@@ -792,6 +1036,46 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
             "lagged" -> viewModelScope.launch { refreshAll() }
         }
     }
+
+    /** Reply text that arrived but isn't on screen yet. */
+    private class Incoming(val message: String, val round: Int, var content: String = "", var reasoning: String = "")
+    private val incoming = LinkedHashMap<String, Incoming>()
+    private var flowing: Job? = null
+
+    /** Replies of scheduled checks that found nothing: no dot for those. */
+    private val nothingNew = HashSet<String?>()
+
+    /** Chats whose latest request came from another agent. */
+    private val handedOut = HashSet<String?>()
+
+    /**
+     * Puts what arrived on screen, a little at a time, so words flow in instead of coming in
+     * bursts (and the reply isn't drawn anew for every word).
+     */
+    private fun showIncoming() {
+        val all = incoming.entries.iterator()
+        while (all.hasNext()) {
+            val d = all.next().value
+            val i = messages.indexOfFirst { it.id == d.message }
+            if (i < 0) {
+                all.remove()
+                continue
+            }
+            val (now, later) = nextWords(d.content, all = !foreground)
+            val m = messages[i]
+            val rounds = m.rounds.toMutableList()
+            while (rounds.size <= d.round) rounds.add(Round())
+            val r = rounds[d.round]
+            rounds[d.round] = r.copy(content = r.content + now, reasoning = r.reasoning + d.reasoning)
+            messages[i] = m.copy(rounds = rounds, content = m.content + now, reasoning = m.reasoning + d.reasoning)
+            d.content = later
+            d.reasoning = ""
+            if (later.isEmpty()) all.remove()
+        }
+    }
+
+    /** The engine sent the reply as it stands: what was still waiting is in it. */
+    private fun dropIncoming(message: String) = incoming.values.removeAll { it.message == message }
 
     private fun upsertAgent(a: Agent) {
         val i = agents.indexOfFirst { it.id == a.id }
@@ -825,8 +1109,11 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
             delay(delayMs)
             // An older engine without previews: the list shows descriptions.
             val list = runCatching { api?.previews() }.getOrNull() ?: return@launch
-            previews.clear()
+            previews.keys.retainAll(list.map { it.agentId }.toSet())
             list.forEach { previews[it.agentId] = it }
+            canEditMessages = list.any { it.question != null }
+            list.forEach(::catchUp)
+            keepLastSeen()
         }
     }
 
@@ -852,7 +1139,9 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun error(e: Exception) {
-        showToast(e.message ?: "Something went wrong")
+        // (Left the page in the meantime: nothing went wrong.)
+        if (e is CancellationException) return
+        showToast(e.message.takeIf { e !is SerializationException } ?: "Something went wrong")
     }
 
     fun showToast(text: String) {
@@ -872,5 +1161,40 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
     private fun <T> replaceAll(list: MutableList<T>, items: List<T>) {
         list.clear()
         list.addAll(items)
+    }
+
+    // (Last, so everything above is there when the first connection starts.)
+    init {
+        // Only while the app is on screen: in the background nothing here runs.
+        viewModelScope.launch {
+            Push.foreground.collectLatest { front ->
+                while (front) {
+                    delay(30_000)
+                    // Ten minutes without a touch and idle orbs fall asleep; the credit is no longer checked.
+                    if (System.currentTimeMillis() - lastTouch <= SLEEP_AFTER || running.isNotEmpty()) refreshBalance() else sleepy = true
+                }
+            }
+        }
+        viewModelScope.launch {
+            for (e in events) onEvent(e)
+        }
+        val saved = store.load()
+        if (saved != null) {
+            showLastSeen()
+            connect(saved)
+        } else conn = Conn.SignIn
+    }
+
+    /** What Home showed last (see [showLastSeen]). */
+    @Serializable
+    private data class LastHome(val agents: List<Agent>, val previews: List<ChatPreview>)
+
+    private companion object {
+        /** How many messages a chat opens with; older ones load when scrolling up. */
+        const val PAGE = 30
+        /** How often waiting reply text moves onto the screen. */
+        const val FLOW_MS = 40L
+        const val SEEN = "seen"
+        const val LAST_HOME = "home"
     }
 }
