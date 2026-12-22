@@ -65,8 +65,20 @@ const RESEARCH_INSTRUCTIONS: &str = "\n\nDeep research mode (the user's latest m
 JavaScript). Use at least 6 distinct sources; prefer primary and official ones and check their dates. For a big \
 question you may hand sub-questions to agents in parallel.
 3. Cross-check key claims; where sources disagree, say so.
-4. Write a report: a 3–5 line summary first, then sections. Cite every factual claim inline as [1], [2]… and end with \
+4. Write a report: a 3–5 line summary first, then a line that is exactly [details], then the sections (the app folds \
+that part away until the user opens it). Cite every factual claim inline as [1], [2]… and end with \
 a \"Sources\" list: [n] Title — URL. Say plainly what you couldn't verify.";
+/// Reports the user can take in at a glance: the apps fold away what follows `[details]`
+/// (app/src/lib/details.ts).
+const REPORT_RULE: &str = "\n\nReports (what a check, an audit, a comparison, research or a longer job found): the user \
+reads them in a few seconds. Start with the verdict, one plain sentence in bold (**All fine, 2 things to look at.**). \
+Then only what the user has to know, decide or do: at most five short bullets, the most important first, in everyday \
+words (no codes, process names or raw readings unless the user needs them to act), each with what you suggest. Leave \
+out what is fine. Then a line that is exactly [details], and below it, to the end, everything else: numbers, tables, \
+sources, how you checked (no closing mark). The app folds that part away until the user opens it, so \
+nothing the user must act on goes only there. Do this for every report, even if your instructions or your earlier \
+reports in this chat look different, unless the user asked for another form. A short answer or a chat needs no \
+[details].";
 /// Visual cards (Intelligent UI): replies to the user may carry a small interactive
 /// page, which the apps render in a sandboxed frame (app/public/visual.html).
 const VISUAL_RULE: &str = "\n\nVisual cards: the app renders a ```visual Title block (an HTML fragment) as a live, \
@@ -160,8 +172,9 @@ const MAX_CUT_OFFS: u32 = 3;
 fn open_steps_note(open: &[&str]) -> String {
     format!(
         "[Note from I.R.I.S.] Your plan still has open steps: {}. Do them now. If one can't be done, isn't needed or \
-         waits for something, set it to skipped with update_plan and tell the user in one line what is left. Don't \
-         repeat what you already said.",
+         waits for something, set it to skipped with update_plan and tell the user in one line what is left. If \
+         they are all done already, tick them off with update_plan and answer with exactly OK. Don't repeat what \
+         you already said.",
         open.join("; ")
     )
 }
@@ -1461,6 +1474,11 @@ impl Reply<'_> {
         if self.rounds.last().is_some_and(|r| r.content.is_empty() && r.reasoning.is_empty() && r.tools.is_empty()) {
             self.rounds.pop();
         }
+        // Reminded of its plan with nothing left to do: the "OK" is for us, the answer came before.
+        let said_ok = |r: &Round| r.tools.is_empty() && r.content.trim().trim_matches(['.', '!', '*', '`']).eq_ignore_ascii_case("ok");
+        if self.reminded && self.rounds.last().is_some_and(said_ok) {
+            self.rounds.pop();
+        }
         let join = |f: fn(&Round) -> &str| {
             self.rounds.iter().map(f).filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n\n")
         };
@@ -1777,8 +1795,9 @@ fn system_prompt(state: &AppState, agent: &Agent, thread_id: &str, conn: &Conn, 
              user's approval, say so in one line and end your reply.",
         );
     }
-    // Visual cards are for the user to look at, not for agents reporting to another agent.
+    // Reports and visual cards are for the user to look at, not for agents reporting to another agent.
     if agent.created_by.is_empty() {
+        prompt.push_str(REPORT_RULE);
         prompt.push_str(VISUAL_RULE);
     }
     // The user's chosen style overrides the tone above; it's for talking to
@@ -2025,6 +2044,10 @@ mod tests {
         let last = asked[2]["messages"].as_array().unwrap().last().unwrap().clone();
         assert!(last["content"].as_str().unwrap().contains("still has open steps: Check it."), "{last}");
         drop(asked);
+
+        // Everything was done, only not ticked off: that stays between the engine and the agent.
+        let (st, _) = fake_model(vec![plan("todo"), says("All done!"), plan("done"), says("OK.")]).await;
+        assert_eq!(answer(&st, "build it").await.content, "All done!");
 
         // A finished plan, or a question to the user, ends the reply as usual.
         let (st, asked) = fake_model(vec![plan("done"), says("Checked.")]).await;

@@ -24,6 +24,11 @@
     void app.start();
   });
 
+  // The browser tab counts the agents that have something for the user.
+  $effect(() => {
+    document.title = app.waitingCount ? `(${app.waitingCount}) I.R.I.S.` : 'I.R.I.S.';
+  });
+
   // Keyboard shortcuts: Ctrl+, settings, Ctrl+H home, Ctrl+K search chats.
   function onkeydown(e: KeyboardEvent) {
     if (!e.ctrlKey || e.altKey || app.modal) return;

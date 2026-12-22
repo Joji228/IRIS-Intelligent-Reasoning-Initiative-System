@@ -19,6 +19,8 @@ const HANDS_OFF = 150;
 const FAR = 0.6;
 /** The glide covers about two thirds of what is left in this time, in ms (on any screen). */
 const PACE = 70;
+/** A folded part that hasn't grown for this long is open, in ms. */
+const UNFOLD = 400;
 /** How long a jump to an older message may take, in ms. */
 const JUMP = 1500;
 const UP_KEYS = new Set(['ArrowUp', 'PageUp', 'Home', 'Tab', ' ']);
@@ -128,6 +130,26 @@ export class Follower {
       if (this.held) gesture();
       this.held = false;
     };
+    // Opening something folded (details, steps): it's read from its top, so the view stays.
+    // Still at the bottom once it's open: go on following.
+    let opening: ReturnType<typeof setTimeout> | undefined;
+    const opened = () => {
+      opening = undefined;
+      if (this.box !== box || this.pinned) return;
+      if (this.bottom) this.pinned = true;
+      else this.onaway(true);
+    };
+    const wait = () => {
+      clearTimeout(opening);
+      opening = setTimeout(opened, UNFOLD);
+    };
+    const onclick = (e: Event) => {
+      if (!this.pinned || !(e.target as HTMLElement | null)?.closest?.('[aria-expanded]')) return;
+      this.pinned = false;
+      wait();
+      // (Counted from when it starts to move: a busy computer takes a while to draw it.)
+      if (typeof requestAnimationFrame !== 'undefined') requestAnimationFrame(() => requestAnimationFrame(() => opening && wait()));
+    };
     const onscroll = () => {
       const top = box.scrollTop;
       const byUser = this.held || performance.now() - this.lastGesture < GESTURE;
@@ -145,6 +167,7 @@ export class Follower {
       } else this.onaway(!this.bottom);
     };
     const observer = new ResizeObserver(() => {
+      if (opening) wait();
       if (this.pinned) this.glide();
       else this.onaway(!this.bottom);
     });
@@ -155,17 +178,20 @@ export class Follower {
     box.addEventListener('wheel', onwheel, passive);
     box.addEventListener('touchmove', gesture, passive);
     box.addEventListener('pointerdown', onpointerdown, passive);
+    box.addEventListener('click', onclick, passive);
     window.addEventListener('pointerup', onpointerup, passive);
     window.addEventListener('pointercancel', onpointerup, passive);
     window.addEventListener('keydown', onkeydown, passive);
     return () => {
       observer.disconnect();
+      clearTimeout(opening);
       if (this.frame) cancelAnimationFrame(this.frame);
       this.frame = 0;
       box.removeEventListener('scroll', onscroll);
       box.removeEventListener('wheel', onwheel);
       box.removeEventListener('touchmove', gesture);
       box.removeEventListener('pointerdown', onpointerdown);
+      box.removeEventListener('click', onclick);
       window.removeEventListener('pointerup', onpointerup);
       window.removeEventListener('pointercancel', onpointerup);
       window.removeEventListener('keydown', onkeydown);

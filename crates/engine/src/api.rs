@@ -453,6 +453,7 @@ pub fn router(state: AppState) -> Router {
             post(transcribe).layer(axum::extract::DefaultBodyLimit::max(crate::voice::MAX_CLIP_BYTES * 4 / 3 + 4096)),
         )
         .route("/threads/{id}/regenerate", post(regenerate))
+        .route("/threads/{id}/messages/{message}/edit", post(edit_message))
         .route("/threads/{id}/stop", post(stop_thread))
         .route("/threads/{id}/queue/{item}", delete(delete_queued))
         .route("/threads/{id}/queue/{item}/steer", post(steer_queued))
@@ -1760,6 +1761,70 @@ async fn post_message(
     Ok((StatusCode::ACCEPTED, Json(PostedMessage { user_message: Some(user), assistant_message: Some(reply), queued: None })))
 }
 
+#[derive(Deserialize)]
+struct EditMessage {
+    content: String,
+}
+
+/// Why the user's message `m` can't be edited: only their latest one can, while the chat still
+/// has it in front of the agent. `after`: what came after it.
+fn edit_refused(m: &Message, after: &[Message], summary_until: i64) -> Option<&'static str> {
+    let c = &m.content;
+    if m.role != MessageRole::User || c.starts_with("[I.R.I.S. ") || c.starts_with(crate::routines::ROUTINE_PREFIX) || c.starts_with("[Task from ") {
+        Some("only your own messages can be edited")
+    } else if after.iter().any(|x| x.role == MessageRole::User) {
+        Some("only your latest message can be edited")
+    } else if m.created_at <= summary_until {
+        Some("this message was already summarized")
+    } else {
+        None
+    }
+}
+
+/// Changes the user's latest message and answers it again: the reply it had goes. What the
+/// agent did for that reply (files, commands) stays done.
+async fn edit_message(
+    State(st): State<AppState>,
+    Path((thread_id, message_id)): Path<(String, String)>,
+    Json(body): Json<EditMessage>,
+) -> ApiResult<(StatusCode, Json<PostedMessage>)> {
+    let content = body.content.trim();
+    if content.is_empty() {
+        return Err(ApiError::bad_request("content must not be empty"));
+    }
+    let thread = st.store.get_thread(&thread_id)?.ok_or_else(|| ApiError::not_found("thread"))?;
+    let agent = st.store.get_agent(&thread.agent_id)?.ok_or_else(|| ApiError::not_found("agent"))?;
+    let cancel = claim_thread(&st, &thread_id, &agent.id)?;
+    let edited = (|| -> ApiResult<Message> {
+        let m = st.store.get_message(&message_id)?.filter(|m| m.thread_id == thread_id).ok_or_else(|| ApiError::not_found("message"))?;
+        let mut after = st.store.list_messages(&thread_id)?;
+        after.retain(|x| x.id > m.id);
+        if agent.role == crate::design::BLANK_ROLE {
+            return Err(ApiError::conflict("this agent has no job yet: send a new message instead"));
+        }
+        if let Some(why) = edit_refused(&m, &after, thread.summary_until) {
+            return Err(ApiError::conflict(why));
+        }
+        let edited = st.store.set_content(&m.id, content)?.ok_or_else(|| ApiError::not_found("message"))?;
+        for x in after {
+            st.store.delete_message(&x.id)?;
+            st.emit(Event::MessageDeleted { thread_id: thread_id.clone(), message_id: x.id });
+        }
+        Ok(edited)
+    })();
+    let edited = match edited {
+        Ok(m) => m,
+        Err(e) => {
+            release_thread(&st, &thread_id);
+            return Err(e);
+        }
+    };
+    // (The apps replace the message they have with this one.)
+    st.emit(Event::MessageCreated { message: edited.clone() });
+    let reply = start_reply(&st, agent, &thread_id, cancel)?;
+    Ok((StatusCode::ACCEPTED, Json(PostedMessage { user_message: Some(edited), assistant_message: Some(reply), queued: None })))
+}
+
 /// Replaces the last reply of the thread with a freshly generated one.
 async fn regenerate(
     State(st): State<AppState>,
@@ -2227,7 +2292,24 @@ async fn stream_events(st: AppState, who: auth::Authed, mut socket: WebSocket, m
 
 #[cfg(test)]
 mod tests {
-    use super::title_from;
+    use super::{edit_refused, title_from};
+    use iris_core::{MessageRole, MessageStatus, Store};
+
+    #[test]
+    fn only_the_latest_own_message_can_be_edited() {
+        let s = Store::open_in_memory().unwrap();
+        let a = s.create_agent(serde_json::from_str(r#"{"name":"A","provider":"p","model":"m"}"#).unwrap()).unwrap();
+        let t = s.create_thread(&a.id, "chat").unwrap();
+        let add = |role, text: &str| s.insert_message(&t.id, role, text, MessageStatus::Complete, None).unwrap();
+        let (first, reply, second) = (add(MessageRole::User, "one"), add(MessageRole::Assistant, "ok"), add(MessageRole::User, "two"));
+        assert!(edit_refused(&second, &[reply.clone()], 0).is_none());
+        assert!(edit_refused(&first, &[reply.clone(), second.clone()], 0).is_some(), "a later message of the user's");
+        assert!(edit_refused(&reply, &[], 0).is_some(), "not the user's");
+        assert!(edit_refused(&second, &[], second.created_at).is_some(), "already summarized");
+        for note in ["[I.R.I.S. update] Helper has finished", "[Routine: Morning] look", "[Task from Iris — your team's coordinator]\ndo it"] {
+            assert!(edit_refused(&add(MessageRole::User, note), &[], 0).is_some(), "{note}");
+        }
+    }
 
     #[test]
     fn titles() {

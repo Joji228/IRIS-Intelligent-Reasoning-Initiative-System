@@ -1,7 +1,8 @@
 <script lang="ts">
   // Home: ask Iris something straight away, and see what needs you. The agents are in the
   // sidebar; where it's folded or there is none (phones), they are listed here.
-  import { Plus, Search, Settings, TriangleAlert } from '@lucide/svelte';
+  import { Bell, Plus, Search, Settings, TriangleAlert, X } from '@lucide/svelte';
+  import { alerts } from '../alerts.svelte';
   import { app } from '../app.svelte';
   import { layout } from '../layout.svelte';
   import { greeting } from '../time';
@@ -10,16 +11,20 @@
   import AgentRow from './AgentRow.svelte';
   import Composer from './Composer.svelte';
   import CreditBadge from './CreditBadge.svelte';
+  import NewsList from './NewsList.svelte';
   import { MAX_AGENTS } from '../types';
 
   const iris = $derived(app.mainAgent);
   const working = $derived(app.agents.filter((a) => app.isWorking(a.id)));
+  const unread = $derived(app.agents.filter((a) => app.unread[a.id]).length);
   const status = $derived(
     app.pendingApprovals.length
       ? `${app.pendingApprovals.length} ${app.pendingApprovals.length === 1 ? 'step waits' : 'steps wait'} for your approval`
       : working.length
         ? `${working.map((a) => a.name).join(', ')} ${working.length === 1 ? 'is' : 'are'} working`
-        : 'Everything is quiet',
+        : unread
+          ? `${unread} ${unread === 1 ? 'agent has' : 'agents have'} something new`
+          : 'Everything is quiet',
   );
 
   // The message goes to Iris, in her chat.
@@ -60,6 +65,18 @@
     {#if iris}
       <div class="mt-6">
         <Composer agentId={iris.id} placeholder="Ask {iris.name} anything…" running={false} disabled={app.conn !== 'online'} onsend={ask} />
+      </div>
+    {/if}
+
+    <!-- Who has something for the user or is at work. (Without the sidebar the list below says it.) -->
+    {#if layout.list}<NewsList />{/if}
+
+    {#if alerts.offer && Object.keys(app.previews).length}
+      <div class="mt-5 flex items-center justify-center gap-1 text-[12.5px] text-faint">
+        <Bell size={13} class="mr-1 shrink-0" />
+        <span>Want a notification when an agent is done or needs you?</span>
+        <button class="shrink-0 rounded-lg px-2 py-1 font-medium text-accent-hi transition hover:bg-hover" onclick={() => void alerts.turnOn()}>Turn on</button>
+        <button class="grid size-7 shrink-0 place-items-center rounded-lg transition hover:bg-hover hover:text-text" onclick={() => alerts.turnOff()} aria-label="No thanks"><X size={13} /></button>
       </div>
     {/if}
 

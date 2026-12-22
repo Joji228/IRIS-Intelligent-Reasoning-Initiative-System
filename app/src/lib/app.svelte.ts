@@ -24,6 +24,9 @@ import {
   Trash2,
 } from '@lucide/svelte';
 import { ApiError, IrisApi, type Connection } from './api';
+import { allClear, approvalAlert, replyAlert } from './alert-text';
+import { alerts } from './alerts.svelte';
+import { fromEngine } from './steps';
 import { voice } from './voice.svelte';
 import { call } from './call/call.svelte';
 import { inDesktopApp, inWebLink, resolveConnection, saveConnection } from './connection';
@@ -195,8 +198,16 @@ class IrisApp {
   /** Each agent's latest chat line (the chat list shows it). */
   previews = $state<Record<string, ChatPreview>>({});
   private previewTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The engine can change a sent message (newer than 0.4.2, like `question` in the previews). */
+  canEditMessages = $state(false);
   /** Agents with a reply the user hasn't opened yet (their orbs nudge). */
   unread = $state<Record<string, boolean>>({});
+  /** When the newest reply the user has seen was written, per agent (this device). */
+  private seen: Record<string, number> = stored('iris.seen', {});
+  /** What the reply being written answers (the start of it), by thread id. */
+  private triggers: Record<string, string> = {};
+  /** Whose reply just ended, by message id: the finished reply itself follows a moment later. */
+  private ended = new Map<string, string>();
 
   view = $state<View>({ kind: 'home' });
   /** Bumped when routines change, so an open Routines list reloads. */
@@ -349,10 +360,49 @@ class IrisApp {
       try {
         const list = (await this.api?.previews()) ?? [];
         this.previews = Object.fromEntries(list.map((p) => [p.agent_id, p]));
+        this.canEditMessages = list.some((p) => p.question !== undefined);
+        for (const p of list) this.catchUp(p);
       } catch {
         // an older engine without previews: the list shows descriptions
       }
     }, delayMs);
+  }
+
+  /** The agent's chat is on the screen. */
+  private viewing(agentId: string) {
+    const v = this.view;
+    return v.kind === 'agent' && v.agentId === agentId && document.visibilityState === 'visible';
+  }
+
+  private markSeen(agentId: string, at: number) {
+    if (at <= (this.seen[agentId] ?? 0)) return;
+    this.seen[agentId] = at;
+    store('iris.seen', this.seen);
+  }
+
+  /** The user is looking at this agent's chat: nothing in it is new anymore. */
+  private markRead(agentId: string) {
+    delete this.unread[agentId];
+    const shown = this.thread?.agent_id === agentId ? this.messages.at(-1)?.created_at : 0;
+    this.markSeen(agentId, Math.max(this.previews[agentId]?.created_at ?? 0, shown ?? 0));
+  }
+
+  /** A chat's latest line, against what the user saw last: a reply from while the app was closed is new. */
+  private catchUp(p: ChatPreview) {
+    if (this.isWorking(p.agent_id)) return;
+    const id = p.agent_id;
+    // The user wrote last, here or on another device: they know what came before.
+    if (this.viewing(id) || (p.role === 'user' && !fromEngine(p.text))) this.markRead(id);
+    else if (p.role !== 'assistant' || allClear(p.text)) return;
+    else if (this.unread[id]) return;
+    // The first time on this device there is nothing to compare with.
+    else if (this.seen[id] === undefined) this.markSeen(id, p.created_at);
+    else if (p.created_at > this.seen[id]) this.unread[id] = true;
+  }
+
+  /** Agents with something for the user: a step to approve, or a reply they haven't seen. */
+  get waitingCount(): number {
+    return this.agents.filter((a) => this.unread[a.id] || this.isWaiting(a.id)).length;
   }
 
   /** The user has been away a while: idle orbs doze off until they're back. */
@@ -595,7 +645,7 @@ class IrisApp {
 
   async start() {
     this.loadTheme();
-    // Browser notifications are gone (the phone app notifies): drop the
+    // Notifications come from the open page (alerts.svelte.ts), not a push service: drop the
     // service worker an older version registered, and its subscription.
     if ('serviceWorker' in navigator) {
       void navigator.serviceWorker
@@ -607,7 +657,9 @@ class IrisApp {
       window.addEventListener(type, () => this.markActive(), { passive: true, capture: true });
     }
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') this.markActive();
+      if (document.visibilityState !== 'visible') return;
+      this.markActive();
+      if (this.view.kind === 'agent') this.markRead(this.view.agentId);
     });
     if (inWebLink) {
       const creds = loadCredentials();
@@ -841,7 +893,7 @@ class IrisApp {
     const v = this.view;
     const same = v.kind === 'agent' && v.agentId === agentId;
     this.view = { kind: 'agent', agentId, threadId: same ? v.threadId : null };
-    delete this.unread[agentId];
+    this.markRead(agentId);
     if (!same) {
       this.thread = null;
       this.messages = [];
@@ -1168,6 +1220,30 @@ class IrisApp {
     }
   }
 
+  /** Changes the user's latest message; the agent answers it again. False: nothing changed. */
+  async editMessage(message: Message, text: string): Promise<boolean> {
+    const api = this.api;
+    if (!api || !text.trim()) return false;
+    const thread = message.thread_id;
+    try {
+      // Still answering the old wording: that stops first.
+      if (this.isRunning(thread)) {
+        await api.stop(thread);
+        for (let i = 0; i < 100 && this.isRunning(thread); i++) await new Promise((r) => setTimeout(r, 100));
+      }
+      const posted = await api.editMessage(thread, message.id, text);
+      if (this.thread?.id === thread) {
+        this.messages = this.messages.filter((m) => m.id <= message.id || m.id === posted.assistant_message?.id);
+        if (posted.user_message) this.upsertMessage(posted.user_message);
+        if (posted.assistant_message) this.upsertMessage(posted.assistant_message);
+      }
+      return true;
+    } catch (e) {
+      this.error(e);
+      return false;
+    }
+  }
+
   async regenerate() {
     const v = this.view;
     if (!this.api || v.kind !== 'agent' || !v.threadId) return;
@@ -1297,11 +1373,13 @@ class IrisApp {
         this.removeThread(e.thread_id, e.agent_id);
         break;
       case 'message_created':
+        if (e.message.role === 'user') this.triggers[e.message.thread_id] = e.message.content.slice(0, 80);
         this.upsertMessage(e.message);
         break;
       case 'message_completed':
         this.dropIncoming(e.message.id);
         this.upsertMessage(e.message);
+        this.tellReply(e.message);
         // A dictated message gets its answer read aloud.
         if (voice.autoSpeak && e.message.role === 'assistant' && this.thread?.id === e.message.thread_id) {
           voice.autoSpeak = false;
@@ -1333,9 +1411,11 @@ class IrisApp {
       }
       case 'approval_requested':
         this.approvals[e.approval.id] = e.approval;
+        alerts.show(`ok-${e.approval.id}`, approvalAlert(this.agent(e.approval.agent_id)?.name ?? 'An agent', e.approval), () => void this.openAgent(e.approval.agent_id));
         break;
       case 'approval_resolved':
         delete this.approvals[e.approval_id];
+        alerts.clear(`ok-${e.approval_id}`);
         break;
       case 'run_started':
         this.running[e.thread_id] = {
@@ -1386,13 +1466,9 @@ class IrisApp {
       case 'run_finished':
         this.refreshPreviews(600);
         delete this.running[e.thread_id];
+        this.ended.set(e.message_id, e.agent_id);
         if (e.status === 'complete') {
           this.setMood(e.agent_id, 'happy', 2600);
-          // A reply in a chat that isn't open: the orb nudges until it's read.
-          const v = this.view;
-          if (!(v.kind === 'agent' && v.agentId === e.agent_id && document.visibilityState === 'visible')) {
-            this.unread[e.agent_id] = true;
-          }
         }
         else if (e.status === 'error') this.setMood(e.agent_id, 'sad', 4500);
         // A reply just spent credit; DeepSeek updates the balance shortly after.
@@ -1423,6 +1499,23 @@ class IrisApp {
         void this.refreshAll();
         break;
     }
+  }
+
+  /** A finished reply: new until its chat is opened (the orb nudges), and worth a notification
+   *  if the user is doing something else. */
+  private tellReply(m: Message) {
+    const id = this.ended.get(m.id) ?? this.running[m.thread_id]?.agent_id;
+    this.ended.delete(m.id);
+    if (!id || m.role !== 'assistant') return;
+    const trigger = this.triggers[m.thread_id] ?? '';
+    // Work Iris handed out comes back in her own reply; a check that found nothing is no news.
+    const quiet = trigger.startsWith('[Task from ') || allClear(m.content);
+    if (this.viewing(id)) this.markRead(id);
+    else if (m.status === 'complete' && !quiet) this.unread[id] = true;
+    else if (!this.unread[id]) this.markSeen(id, m.created_at);
+    if (quiet || (call.active && call.agent?.id === id)) return;
+    const text = replyAlert(this.agent(id)?.name ?? 'An agent', m, trigger);
+    if (text) alerts.show(`reply-${id}`, text, () => void this.openAgent(id));
   }
 
   private upsertAgent(agent: Agent) {

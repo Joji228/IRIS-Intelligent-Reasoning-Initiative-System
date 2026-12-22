@@ -131,3 +131,25 @@ test('glides to new text, and holds still while the view is in use', () => {
     for (const k of ['requestAnimationFrame', 'cancelAnimationFrame', 'document']) delete (globalThis as Record<string, unknown>)[k];
   }
 });
+
+/** A click on something that folds. */
+const unfold = () => box.dispatchEvent(Object.defineProperty(new Event('click'), 'target', { value: { closest: (s: string) => s === '[aria-expanded]' } }));
+
+test('opening something folded keeps its place, and it follows again from the bottom', async () => {
+  unfold();
+  box.scrollHeight = 2900;
+  resized();
+  assert.equal(box.top, 1500);
+  await new Promise((r) => setTimeout(r, 450));
+  resized();
+  assert.equal(box.top, 1500);
+  assert.equal(away, true);
+  // A small one, with the newest text still in view: go on following.
+  f.stick();
+  unfold();
+  box.scrollHeight += 20;
+  resized();
+  await new Promise((r) => setTimeout(r, 450));
+  box.size(3400);
+  assert.equal(box.behind, 0);
+});

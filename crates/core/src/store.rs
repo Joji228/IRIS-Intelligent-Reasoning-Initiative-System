@@ -513,16 +513,33 @@ impl Store {
     pub fn chat_previews(&self) -> Result<Vec<ChatPreview>> {
         let rows = self.with(|c| {
             let mut stmt = c.prepare(
-                "SELECT t.agent_id, m.role, m.content, m.created_at FROM threads t
+                "SELECT t.agent_id, m.role, m.content, m.created_at, m.rounds FROM threads t
                  JOIN messages m ON m.id = (
                      SELECT id FROM messages WHERE thread_id = t.id AND role IN ('user', 'assistant')
-                       AND content != '' AND content NOT LIKE '[I.R.I.S. %' AND content NOT LIKE '[Routine:%'
+                       AND (content != '' OR rounds LIKE '%\"name\":\"ask_user\"%') AND content NOT LIKE '[I.R.I.S. %' AND content NOT LIKE '[Routine:%'
                      ORDER BY id DESC LIMIT 1)
                  ORDER BY m.created_at DESC",
             )?;
             let rows = stmt
                 .query_map([], |r| {
-                    Ok(ChatPreview { agent_id: r.get(0)?, role: r.get(1)?, text: r.get(2)?, created_at: r.get(3)? })
+                    let rounds: Vec<crate::Round> = from_json(r, 4)?;
+                    let asked = rounds.last().and_then(|r| r.tools.iter().rev().find(|t| t.name == "ask_user" && t.status == crate::ToolStatus::Done));
+                    let asked = asked.and_then(|t| serde_json::from_str::<serde_json::Value>(&t.arguments).ok());
+                    let asked = asked.and_then(|a| a["question"].as_str().map(str::to_owned));
+                    Ok(ChatPreview {
+                        agent_id: r.get(0)?,
+                        role: r.get(1)?,
+                        question: asked.is_some(),
+                        text: match asked {
+                            Some(q) => q,
+                            // The answer, not what it said between its steps before that.
+                            None => match rounds.iter().find(|r| r.tools.is_empty() && !r.content.trim().is_empty()) {
+                                Some(answer) => answer.content.clone(),
+                                None => r.get(2)?,
+                            },
+                        },
+                        created_at: r.get(3)?,
+                    })
                 })?
                 .collect::<Result<Vec<_>>>()?;
             Ok(rows)
@@ -532,7 +549,8 @@ impl Store {
             .into_iter()
             .filter(|p| seen.insert(p.agent_id.clone()))
             .map(|mut p| {
-                p.text = p.text.chars().take(160).collect();
+                // (The line that starts a report's folded part isn't text.)
+                p.text = p.text.replace("\n[details]\n", "\n").chars().take(160).collect();
                 p
             })
             .collect())
@@ -637,6 +655,12 @@ impl Store {
                 params![thread_id, now_ms()],
             )
         })
+    }
+
+    /// Changes what a message says (the user edited it); its files stay.
+    pub fn set_content(&self, id: &str, content: &str) -> Result<Option<Message>> {
+        self.with(|c| c.execute("UPDATE messages SET content = ?2 WHERE id = ?1", params![id, content]))?;
+        self.get_message(id)
     }
 
     pub fn delete_message(&self, id: &str) -> Result<bool> {
@@ -1298,6 +1322,32 @@ mod tests {
         let p = s.chat_previews().unwrap();
         assert_eq!(p.len(), 1);
         assert_eq!((p[0].agent_id.as_str(), p[0].text.as_str()), (a.id.as_str(), "hello there"));
+        s.insert_message(&t.id, MessageRole::Assistant, "All fine.\n[details]\nCPU 2%", MessageStatus::Complete, None).unwrap();
+        assert_eq!(s.chat_previews().unwrap()[0].text, "All fine.\nCPU 2%");
+
+        // What it said before a step isn't the answer.
+        let m = s.insert_message(&t.id, MessageRole::Assistant, "Let me look.\n\nHalf full.", MessageStatus::Complete, None).unwrap();
+        let rounds = r#"[{"content":"Let me look.","tools":[{"id":"1","name":"run_command","arguments":"{}","status":"done"}]},{"content":"Half full."}]"#;
+        s.with(|c| c.execute("UPDATE messages SET rounds = ?2 WHERE id = ?1", params![m.id, rounds])).unwrap();
+        assert_eq!(s.chat_previews().unwrap()[0].text, "Half full.");
+
+        // A reply that is only a question.
+        let m = s.insert_message(&t.id, MessageRole::Assistant, "", MessageStatus::Streaming, None).unwrap();
+        let step = r#"[{"tools":[{"id":"1","name":"ask_user","arguments":"{\"question\":\"Which site?\"}","status":"done"}]}]"#;
+        s.with(|c| c.execute("UPDATE messages SET rounds = ?2 WHERE id = ?1", params![m.id, step])).unwrap();
+        let p = s.chat_previews().unwrap();
+        assert_eq!((p[0].text.as_str(), p[0].question), ("Which site?", true));
+    }
+
+    #[test]
+    fn an_edited_message_is_found_by_its_new_words() {
+        let s = Store::open_in_memory().unwrap();
+        let a = agent(&s);
+        let t = s.create_thread(&a.id, "chat").unwrap();
+        let m = s.insert_message(&t.id, MessageRole::User, "chekc teh wheather", MessageStatus::Complete, None).unwrap();
+        let edited = s.set_content(&m.id, "check the weather").unwrap().unwrap();
+        assert_eq!((edited.content.as_str(), edited.created_at), ("check the weather", m.created_at));
+        assert!(s.set_content("nope", "x").unwrap().is_none());
     }
 
     #[test]

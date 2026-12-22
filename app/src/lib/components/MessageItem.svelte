@@ -1,16 +1,18 @@
 <script lang="ts">
-  import { CalendarClock, Check, CircleAlert, CircleCheck, ClipboardList, Copy, FileText, RotateCcw } from '@lucide/svelte';
+  import { CalendarClock, Check, CircleAlert, CircleCheck, ClipboardList, Copy, FileText, Pencil, RotateCcw } from '@lucide/svelte';
   import { Phone, Rocket, Sparkles, Square, Telescope, Volume2 } from '@lucide/svelte';
   import { untrack } from 'svelte';
   import { splitDetails } from '../details';
   import { app } from '../app.svelte';
   import { voice } from '../voice.svelte';
   import { formatTokens } from '../format';
-  import { UPDATE_PREFIX, planOf, saidEarlier } from '../steps';
+  import { UPDATE_PREFIX, fromEngine, planOf, saidEarlier } from '../steps';
   import { clockTime } from '../time';
   import { tip } from '../tooltip';
   import type { Agent, Message } from '../types';
   import AgentAvatar from './AgentAvatar.svelte';
+  import Details from './Details.svelte';
+  import EditMessage from './EditMessage.svelte';
   import Markdown from './Markdown.svelte';
   import PlanCard from './PlanCard.svelte';
   import QuestionCard from './QuestionCard.svelte';
@@ -103,8 +105,34 @@
   const enter = fresh ? 'animate-fade-in' : '';
   let copied = $state(false);
 
+  // The user's latest message can be changed and sent again, until something waits behind it.
+  let editing = $state(false);
+  const later = $derived(message.role === 'user' ? app.messages.slice(app.messages.findIndex((m) => m.id === message.id) + 1) : []);
+  const canEdit = $derived(
+    message.role === 'user' &&
+      app.canEditMessages &&
+      !fromEngine(message.content) &&
+      !message.content.startsWith(VOICE_PREFIX) &&
+      agent?.role !== 'new' &&
+      !later.some((m) => m.role === 'user') &&
+      !app.queues[message.thread_id]?.length &&
+      message.created_at > (app.thread?.summary_until ?? 0),
+  );
+  async function resend(text: string) {
+    const ok = await app.editMessage(message, message.content.startsWith(RESEARCH_PREFIX) ? `${RESEARCH_PREFIX} ${text}` : text);
+    if (ok) editing = false;
+    return ok;
+  }
+  // On a call the rest of the answer is meant for the screen: it starts open.
+  const spokenTo = $derived.by(() => {
+    if (message.role !== 'assistant') return false;
+    const i = app.messages.findIndex((m) => m.id === message.id);
+    return app.messages.slice(0, Math.max(0, i)).filter((m) => m.role === 'user').at(-1)?.content.startsWith(VOICE_PREFIX) ?? false;
+  });
+
   async function copy() {
-    await navigator.clipboard.writeText(message.content);
+    const { spoken, details } = splitDetails(message.content);
+    await navigator.clipboard.writeText(details === null ? message.content : [spoken, details].filter(Boolean).join('\n\n'));
     copied = true;
     setTimeout(() => (copied = false), 1500);
   }
@@ -190,14 +218,30 @@
   {#if message.content}
   {@const deep = message.content.startsWith(RESEARCH_PREFIX)}
   {@const call = message.content.startsWith(VOICE_PREFIX)}
-  <!-- The user's own bubble (right); its time and Copy show on hover -->
+  {#if editing && canEdit}
+    <div id="msg-{message.id}">
+      <EditMessage text={deep ? message.content.slice(RESEARCH_PREFIX.length).trim() : message.content} warn={later.some((m) => m.rounds?.some((r) => r.tools.length))} onsend={resend} oncancel={() => (editing = false)} />
+    </div>
+  {:else}
+  <!-- The user's own bubble (right); its time, Edit and Copy show on hover -->
   <div class="group flex items-end justify-end gap-1 {fresh ? 'bubble-in' : ''}" id="msg-{message.id}">
     <span class="mb-2 text-[11px] text-faint opacity-0 transition group-hover:opacity-100">{clockTime(message.created_at)}</span>
+    {#if canEdit}
+      <button
+        class="mb-0.5 rounded-md p-1.5 text-faint opacity-0 transition group-hover:opacity-100 hover:bg-hover hover:text-text focus-visible:opacity-100"
+        onclick={() => (editing = true)}
+        use:tip={'Edit and send again'}
+        data-tip-side="top"
+        aria-label="Edit"
+      >
+        <Pencil size={13} />
+      </button>
+    {/if}
     <button
       class="mb-0.5 rounded-md p-1.5 text-faint opacity-0 transition group-hover:opacity-100 hover:bg-hover hover:text-text"
       onclick={copy}
       use:tip={copied ? 'Copied' : 'Copy'}
-      data-tip-side="left"
+      data-tip-side="top"
       aria-label="Copy"
     >
       {#if copied}<Check size={13} />{:else}<Copy size={13} />{/if}
@@ -208,6 +252,7 @@
       {#if deep}<span class="mb-1 flex w-fit items-center gap-1 rounded-full bg-hover px-2 py-0.5 text-[11px] font-medium"><Telescope size={11} /> Deep research</span>{/if}{#if call}<span class="mb-1 flex w-fit items-center gap-1 rounded-full bg-hover px-2 py-0.5 text-[11px] font-medium"><Phone size={11} /> Voice call</span>{/if}{deep ? message.content.slice(RESEARCH_PREFIX.length).trim() : call ? message.content.slice(VOICE_PREFIX.length).trim() : message.content}
     </div>
   </div>
+  {/if}
   {/if}
 {:else if message.role === 'assistant'}
   <!-- The agent's reply sits straight on the page; whose chat this is stands in the header -->
@@ -316,14 +361,12 @@
 {/if}
 
 {#snippet replyText(text: string, live = false)}
-  <!-- A voice-call reply: what was said aloud, then a divider, then the details only shown here. -->
+  <!-- A report: what matters, then its details, folded. (On a call the first part is what was said.) -->
   {@const parts = splitDetails(text)}
   {#if parts.spoken}<div class="reply"><Markdown text={parts.spoken} live={live && parts.details === null} /></div>{/if}
-  {#if parts.details !== null}
-    <div class="my-2 flex items-center gap-2 text-[10.5px] tracking-wide text-faint uppercase select-none" aria-label="Details, not read aloud">
-      <span class="h-px flex-1 bg-line"></span>Details<span class="h-px flex-1 bg-line"></span>
-    </div>
-    {#if parts.details}<div class="reply"><Markdown text={parts.details} {live} /></div>{/if}
+  {#if parts.details}
+    {#if parts.spoken}<Details text={parts.details} {live} shown={spokenTo} />
+    {:else}<div class="reply"><Markdown text={parts.details} {live} /></div>{/if}
   {/if}
 {/snippet}
 

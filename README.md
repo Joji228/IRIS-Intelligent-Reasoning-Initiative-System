@@ -7,9 +7,9 @@
 **Your own team of AI agents, on your own PC.**<br>
 Tell them what you need. They do it, and ask before anything risky.
 
-<a href="https://github.com/Joji228/IRIS-Intelligent-Reasoning-Initiative-System/releases/download/v0.4.2/IRIS-Setup-x64-v0.4.2.exe"><img src="https://img.shields.io/badge/Download%20for%20Windows-v0.4.2-8b5cf6?style=for-the-badge" alt="Download for Windows" height="40"></a>
+<a href="https://github.com/Joji228/IRIS-Intelligent-Reasoning-Initiative-System/releases/download/v0.4.3/IRIS-Setup-x64-v0.4.3.exe"><img src="https://img.shields.io/badge/Download%20for%20Windows-v0.4.3-8b5cf6?style=for-the-badge" alt="Download for Windows" height="40"></a>
 &nbsp;
-<a href="https://github.com/Joji228/IRIS-Intelligent-Reasoning-Initiative-System/releases/download/v0.4.2/IRIS-Android-v0.4.2.apk"><img src="https://img.shields.io/badge/Download%20for%20Android-v0.4.2-34d399?style=for-the-badge&logo=android&logoColor=white" alt="Download for Android" height="40"></a>
+<a href="https://github.com/Joji228/IRIS-Intelligent-Reasoning-Initiative-System/releases/download/v0.4.3/IRIS-Android-v0.4.3.apk"><img src="https://img.shields.io/badge/Download%20for%20Android-v0.4.3-34d399?style=for-the-badge&logo=android&logoColor=white" alt="Download for Android" height="40"></a>
 
 <sub>Windows 10/11 · Android 10+ · Free and open source</sub>
 
@@ -48,7 +48,7 @@ Tell them what you need. They do it, and ask before anything risky.
 
 ## Get started
 
-1. **[Download the installer](https://github.com/Joji228/IRIS-Intelligent-Reasoning-Initiative-System/releases/download/v0.4.2/IRIS-Setup-x64-v0.4.2.exe)** and run it. If Windows warns you, choose *More info → Run anyway*: the installer isn't signed yet.
+1. **[Download the installer](https://github.com/Joji228/IRIS-Intelligent-Reasoning-Initiative-System/releases/download/v0.4.3/IRIS-Setup-x64-v0.4.3.exe)** and run it. If Windows warns you, choose *More info → Run anyway*: the installer isn't signed yet.
 2. **Add a model** in *Settings → Models & providers*. [DeepSeek](https://platform.deepseek.com/) is the default and costs very little. OpenAI, OpenRouter, local models and others work too.
 3. **Say hi to Iris.**
 

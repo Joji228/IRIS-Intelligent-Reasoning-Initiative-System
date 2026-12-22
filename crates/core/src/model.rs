@@ -136,9 +136,13 @@ pub struct Problem {
 pub struct ChatPreview {
     pub agent_id: String,
     pub role: String,
-    /// The start of the message (at most 160 characters).
+    /// The start of the message (at most 160 characters); of a reply that ends on a question,
+    /// the question.
     pub text: String,
     pub created_at: i64,
+    /// The agent asked something and waits for the user's answer.
+    #[serde(default)]
+    pub question: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

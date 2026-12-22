@@ -217,6 +217,8 @@ export interface ChatPreview {
   role: 'user' | 'assistant';
   text: string;
   created_at: number;
+  /** The agent asked something (the text) and waits for the answer. */
+  question?: boolean;
 }
 
 export interface Thread {

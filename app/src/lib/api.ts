@@ -217,6 +217,8 @@ export class IrisApi {
     const bytes = res.b64 ? Uint8Array.from(atob(res.b64), (c) => c.charCodeAt(0)) : new TextEncoder().encode(res.body ?? '');
     return URL.createObjectURL(new Blob([bytes], { type: res.ct || 'application/octet-stream' }));
   }
+  editMessage = (threadId: string, id: string, content: string) =>
+    this.req<Posted>('POST', `/v1/threads/${threadId}/messages/${id}/edit`, { content });
   regenerate = (threadId: string) => this.req<Posted>('POST', `/v1/threads/${threadId}/regenerate`);
   stop = (threadId: string) => this.req<{ stopped: boolean }>('POST', `/v1/threads/${threadId}/stop`);
 

@@ -71,6 +71,7 @@ Base URL `http://<server-ip>:7700`. The port can be changed with `IRIS_ADDR` or 
 | GET | `/v1/threads?limit=N` | Recently active threads across all agents |
 | GET, PATCH, DELETE | `/v1/threads/{id}` | `{thread, messages, running}` / rename / delete |
 | POST | `/v1/threads/{id}/messages` | `{"content"}` → 202 `{user_message, assistant_message}`. The reply streams as events; 409 if one is already running |
+| POST | `/v1/threads/{id}/messages/{message}/edit` | `{content}`: change the user's latest message and answer it again (its reply goes; 409 for older, summarized or engine-written ones, or while a reply is being written) |
 | POST | `/v1/threads/{id}/regenerate` | Replace the last reply with a new one (or answer a user message that has no reply) |
 | POST | `/v1/threads/{id}/stop` | Stop the running reply. Partial text is kept, with status `cancelled` |
 | GET | `/v1/tools` | Toolsets an agent can enable (`id`, `name`, `description`, `needs_approval`) |
@@ -229,7 +230,8 @@ Iris's instructions (`MAIN_SYSTEM_PROMPT`, plus the team rules added in `chat::s
 
 ## Notifications, question cards, problems inbox
 
-- **Notifications:** only the phone app notifies. Its background link connection turns engine events into notifications (see the Android section). The engine has no push service of its own.
+- **Notifications:** there is no push service. The phone app's background link connection turns engine events into notifications (see the Android section). The web app on a computer does the same while it is open in a tab that isn't in front (`alerts.svelte.ts`; what they say and which replies stay quiet: `alert-text.ts`, the same rules as `Push.kt`). The tab's title counts the agents with something new; what was seen last is kept per browser (`iris.seen`), so replies from while it was closed count too.
+- **Reports:** `REPORT_RULE` in `chat.rs` has agents put a verdict and what needs the user first, then a `[details]` line; the app folds what follows (`Details.svelte`). `ChatPreview.question` and its text come from the reply's last round (`ask_user`), or its first round without tools.
 - **Question cards**: every agent has `ask_user {question, options[2-6], allow_other}`. The reply ends right after it (`chat.rs`), the app draws the options (`QuestionCard.svelte`), and the user's pick goes out as their next message.
 - **Problems inbox** (`problems.rs`, store migration v14): a failed reply or a failed command routine is recorded, notified, and shown in the rail's red badge, on Home and in `ProblemsPanel.svelte`. Retry re-asks the reply (only while it's still the chat's last message) or runs the routine again; a good reply in that chat clears its problems by itself. API: `/v1/problems`, `/v1/problems/{id}/retry`, `/v1/problems/{id}/dismiss`, `/v1/problems/dismiss`.
 

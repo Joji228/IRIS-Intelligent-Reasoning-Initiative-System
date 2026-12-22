@@ -41,6 +41,7 @@
   } from '@lucide/svelte';
   import { untrack } from 'svelte';
   import { renderSVG } from 'uqr';
+  import { alerts } from '../alerts.svelte';
   import { app, type SettingsTab } from '../app.svelte';
   import { modelName, modelVersion } from '../format';
   import { noteOf, stepTitle } from '../steps';
@@ -1876,6 +1877,16 @@
           >
             <Switch on={app.fullThinking} label="Show full thinking" onclick={() => app.setFullThinking(!app.fullThinking)} />
           </SettingRow>
+          {#if alerts.supported}
+            <SettingRow
+              title="Notifications"
+              hint={alerts.permission === 'denied'
+                ? 'Your browser blocks them. Click the icon left of the web address, allow notifications, then switch this on.'
+                : 'When an agent is done or needs your OK while you do something else. I.R.I.S. has to be open in a tab.'}
+            >
+              <Switch on={alerts.on} label="Notifications" onclick={() => (alerts.on ? alerts.turnOff() : void alerts.turnOn())} />
+            </SettingRow>
+          {/if}
         </div>
         <h3 class="mt-7 mb-3 text-[15px] font-semibold">Look</h3>
         <div class="rows">

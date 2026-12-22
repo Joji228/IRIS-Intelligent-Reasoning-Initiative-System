@@ -1,6 +1,7 @@
 <script lang="ts">
   // One agent in the chat list: who, what it's doing or the last thing said, and when.
   import { app } from '../app.svelte';
+  import { plain } from '../text';
   import { listTime } from '../time';
   import type { Agent } from '../types';
   import AgentAvatar from './AgentAvatar.svelte';
@@ -31,12 +32,7 @@
       raw = raw.replace(/^\[I\.R\.I\.S\. [a-z]+\]\s*/, '');
       mine = false;
     }
-    const text = raw
-      .replace(/^\[(Deep research|Voice call)\]\s*/, '')
-      .replace(/[#*_`>|]+/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    return { text, tone: mine ? 'me' : 'plain' };
+    return { text: plain(raw) || 'Sent something to look at', tone: mine ? 'me' : 'plain' };
   });
 </script>
 
