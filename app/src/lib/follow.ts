@@ -4,11 +4,21 @@
 // Only the user can stop it (wheel, touch, keys, dragging the scroll bar).
 // The view also moves up by itself, when text above is replaced by something
 // shorter ("Thinking…" goes, steps fold into one line), and that must not count.
+//
+// It glides down as text arrives instead of jumping a line at a time, and holds still
+// while the user is scrolling, touching or selecting text.
+import { motionOff } from './still.ts';
 
 /** Still "at the bottom" this close to it, in px. */
 const NEAR = 60;
 /** A scroll this soon after a wheel, touch or key press is the user's, in ms. */
 const GESTURE = 700;
+/** Nothing moves by itself this soon after the user scrolled, in ms. */
+const HANDS_OFF = 150;
+/** Further from the bottom than this part of the box: jump there, don't glide. */
+const FAR = 0.6;
+/** The glide covers about two thirds of what is left in this time, in ms (on any screen). */
+const PACE = 70;
 /** How long a jump to an older message may take, in ms. */
 const JUMP = 1500;
 const UP_KEYS = new Set(['ArrowUp', 'PageUp', 'Home', 'Tab', ' ']);
@@ -22,6 +32,8 @@ export class Follower {
   private lastGesture = -Infinity;
   private held = false;
   private jumpUntil = -Infinity;
+  private frame = 0;
+  private lastFrame = 0;
 
   /** `onaway` hears when the view leaves the newest text for good, or returns to it. */
   constructor(onaway: (away: boolean) => void = () => {}) {
@@ -40,12 +52,49 @@ export class Follower {
     this.onaway(false);
   }
 
-  /** Go to the newest text and stay with it. */
-  stick = () => {
+  /** The user has the view right now: a finger or button down, or a scroll just made. */
+  private get inUse() {
+    return this.held || performance.now() - this.lastGesture < HANDS_OFF;
+  }
+
+  /** Down to the newest text, a part of the way each frame. */
+  private glide() {
+    if (!this.box || this.frame) return;
+    if (typeof requestAnimationFrame === 'undefined') return this.toBottom();
+    if (this.inUse) this.frame = requestAnimationFrame(this.step);
+    else this.move();
+  }
+
+  private step = () => {
+    this.frame = 0;
+    if (!this.box || !this.pinned) return;
+    if (this.inUse) this.glide();
+    else this.move();
+  };
+
+  private move() {
+    const b = this.box!;
+    const left = b.scrollHeight - b.scrollTop - b.clientHeight;
+    if (left < 1) return;
+    if (left > b.clientHeight * FAR || document.hidden || motionOff()) return this.toBottom();
+    const now = performance.now();
+    const took = Math.min(50, Math.max(4, now - this.lastFrame > 200 ? 16 : now - this.lastFrame));
+    this.lastFrame = now;
+    const before = b.scrollTop;
+    b.scrollTop = before + Math.max(1, Math.round(left * (1 - Math.exp(-took / PACE))));
+    this.lastTop = b.scrollTop;
+    // (As far down as it goes: a fraction of a pixel can stay on zoomed screens.)
+    if (this.lastTop > before) this.frame = requestAnimationFrame(this.step);
+  }
+
+  /** Go to the newest text and stay with it. `smooth`: glide there if it's near. */
+  stick = (smooth = false) => {
     this.pinned = true;
     this.lastGesture = -Infinity;
     this.jumpUntil = -Infinity;
-    this.toBottom();
+    if (smooth) this.glide();
+    else this.toBottom();
+    this.onaway(false);
   };
 
   /** Let go: the app is about to show an older message (opened from search). */
@@ -60,7 +109,15 @@ export class Follower {
     this.lastTop = box.scrollTop;
     const gesture = () => (this.lastGesture = performance.now());
     const onwheel = (e: WheelEvent) => {
-      if (e.deltaY < 0) gesture();
+      // On the way back down: nothing to hold still for.
+      if (e.deltaY > 0) this.lastGesture = -Infinity;
+      if (e.deltaY >= 0 || e.ctrlKey) return;
+      // Scrolling up inside something of its own (a long output) isn't about this box.
+      for (let el = e.target as HTMLElement | null; el && el !== box; el = el.parentElement) if (el.scrollTop > 0) return;
+      gesture();
+      // Let go at once: a smooth wheel only starts moving a frame later, and new text
+      // arriving in between would pull the view back down.
+      if (box.scrollTop > 0) this.pinned = false;
     };
     const onkeydown = (e: KeyboardEvent) => {
       const typing = (e.target as HTMLElement | null)?.closest?.('input, textarea');
@@ -74,21 +131,21 @@ export class Follower {
     const onscroll = () => {
       const top = box.scrollTop;
       const byUser = this.held || performance.now() - this.lastGesture < GESTURE;
-      if (top < this.lastTop - 2 && byUser) {
+      if (byUser && top < this.lastTop - (this.pinned ? 2 : 0)) {
         // Stays the user's while it glides on (touch, smooth wheels).
         gesture();
         this.pinned = false;
-      } else if (this.bottom && performance.now() > this.jumpUntil) {
+      } else if (this.bottom && (top > this.lastTop || !byUser) && performance.now() > this.jumpUntil) {
         this.pinned = true;
       }
       this.lastTop = top;
       if (this.pinned) {
-        if (this.bottom) this.onaway(false);
-        else this.toBottom();
+        this.onaway(false);
+        this.glide();
       } else this.onaway(!this.bottom);
     };
     const observer = new ResizeObserver(() => {
-      if (this.pinned) this.toBottom();
+      if (this.pinned) this.glide();
       else this.onaway(!this.bottom);
     });
     observer.observe(box);
@@ -103,6 +160,8 @@ export class Follower {
     window.addEventListener('keydown', onkeydown, passive);
     return () => {
       observer.disconnect();
+      if (this.frame) cancelAnimationFrame(this.frame);
+      this.frame = 0;
       box.removeEventListener('scroll', onscroll);
       box.removeEventListener('wheel', onwheel);
       box.removeEventListener('touchmove', gesture);
@@ -113,19 +172,4 @@ export class Follower {
       this.box = null;
     };
   }
-}
-
-/** `use:follow={live}`: a small box (one child) that follows its text while `live`. */
-export function follow(box: HTMLElement, live: boolean) {
-  const f = new Follower();
-  f.pinned = live;
-  const stop = f.attach(box, box.firstElementChild as HTMLElement);
-  if (live) f.stick();
-  return {
-    update(now: boolean) {
-      if (now && !live) f.stick();
-      live = now;
-    },
-    destroy: stop,
-  };
 }

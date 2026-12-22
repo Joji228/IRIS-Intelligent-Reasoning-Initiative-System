@@ -182,7 +182,7 @@ export function orbState(opts: {
   if (waiting || activity === 'waiting') return 'waiting';
   if (activity || working) {
     const a = activity ?? 'thinking';
-    if (a === 'thinking') return 'thinking';
+    if (a === 'thinking' || a === 'writing') return 'thinking';
     if (a === 'compacting') return 'compacting';
     if (a === 'reviewing') return 'reviewing';
     if (a === 'designing') return 'designing';
@@ -278,6 +278,7 @@ export function phrases(state: OrbState, activity?: string): string[] {
     case 'compacting':
       return by.compacting;
     case 'thinking':
+      if (a === 'writing') return ['Writing…'];
       return ['Thinking…', 'Mulling it over…', 'Piecing it together…', 'Working it out…'];
   }
   if (by[a]) return by[a];

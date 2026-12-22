@@ -62,6 +62,18 @@ if (Test-Path $setup) {
     & $setup -InstallDir $installDir -HelperSource 'C:\IRIS\src\scripts\remote\iris-helper.ps1'
 }
 
+# 3c. Start the engine the way a reboot does, through its boot task. The app then uses that
+# one instead of starting its own, and anything watching the task doesn't see it as stopped.
+if (Get-ScheduledTask -TaskName 'IRIS Engine (boot)' -ErrorAction SilentlyContinue) {
+    Start-ScheduledTask -TaskName 'IRIS Engine (boot)'
+    $up = $false
+    for ($i = 0; $i -lt 40 -and -not $up; $i++) {
+        Start-Sleep -Milliseconds 500
+        try { $up = (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:7700/health -TimeoutSec 2).StatusCode -eq 200 } catch {}
+    }
+    if ($up) { 'engine started by its boot task' } else { 'the boot task did not start the engine; the app will' }
+}
+
 # 4. Start it on the real desktop (session 1), not inside this SSH session.
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $action = New-ScheduledTaskAction -Execute $exe.FullName

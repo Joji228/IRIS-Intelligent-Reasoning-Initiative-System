@@ -20,6 +20,7 @@ const MAX_PAGE_CHARS: usize = 12_000;
 /// rate-limit).
 #[derive(Debug, Clone, Default)]
 pub struct SearchSettings {
+    /// Also set when DeepSeek is chosen: it takes over if that fails.
     pub tavily_key: Option<String>,
     /// Set when DeepSeek search is chosen: also lets `web_fetch` fall back
     /// to DeepSeek's Fetch API for pages it can't read itself.
@@ -38,12 +39,34 @@ pub struct Hit {
 }
 
 pub async fn search(ctx: &ToolContext, query: &str, max: usize) -> ToolOutcome {
-    let summary = format!("Searched the web for “{query}”");
-    let results = match (&ctx.search.deepseek_key, &ctx.search.tavily_key) {
-        (Some(key), _) => deepseek_search(ctx, key, query, max).await,
-        (None, Some(key)) => tavily(ctx, key, query, max).await,
-        (None, None) => duckduckgo(ctx, query, max).await,
+    let mut summary = format!("Searched the web for “{query}”");
+    // The chosen engine first. If it fails (free plan used up, down, no balance), the next one
+    // takes over, and the step says so.
+    let mut failed: Vec<(&str, String)> = Vec::new();
+    let mut results = None;
+    if let Some(key) = &ctx.search.deepseek_key {
+        match deepseek_search(ctx, key, query, max).await {
+            Ok(hits) => results = Some(Ok(hits)),
+            Err(e) => failed.push(("DeepSeek", e)),
+        }
+    }
+    if let (None, Some(key)) = (&results, &ctx.search.tavily_key) {
+        match tavily(ctx, key, query, max).await {
+            Ok(hits) => results = Some(Ok(hits)),
+            Err(e) => failed.push(("Tavily", e)),
+        }
+    }
+    let results = match results {
+        Some(r) => r,
+        None => duckduckgo(ctx, query, max).await,
     };
+    let results = results.map_err(|e| failed.iter().map(|(_, e)| e.as_str()).chain([e.as_str()]).collect::<Vec<_>>().join("; "));
+    if results.is_ok()
+        && let Some((name, e)) = failed.first()
+    {
+        tracing::warn!("web search: {e}; used another engine");
+        summary.push_str(&format!(" · {name} didn't answer, used another engine"));
+    }
     match results {
         Ok(hits) if hits.is_empty() => ToolOutcome::ok(format!("{summary} · no results"), "No results found."),
         Ok(hits) => {
@@ -98,7 +121,7 @@ fn deepseek_error(status: reqwest::StatusCode, body: &str) -> String {
         .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
         .unwrap_or_else(|| truncate(body, 200));
     match status.as_u16() {
-        401 => "DeepSeek refused the API key (Settings → AI providers)".into(),
+        401 => "DeepSeek refused the API key (Settings → Models & providers)".into(),
         402 => "the DeepSeek balance is empty: top it up to keep searching".into(),
         429 => "DeepSeek's search limit was hit; wait a moment and try again".into(),
         _ => format!("DeepSeek returned {status}: {detail}"),
@@ -106,8 +129,8 @@ fn deepseek_error(status: reqwest::StatusCode, body: &str) -> String {
 }
 
 async fn deepseek_search(ctx: &ToolContext, key: &str, query: &str, max: usize) -> Result<Vec<Hit>, String> {
-    // The API takes 1–128 characters.
-    let query: String = query.trim().chars().take(128).collect();
+    // (The API takes up to 10,000 characters; no real search is that long.)
+    let query: String = query.trim().chars().take(1000).collect();
     let resp = ctx
         .http
         .post(DEEPSEEK_SEARCH)
@@ -215,7 +238,7 @@ async fn duckduckgo(ctx: &ToolContext, query: &str, max: usize) -> Result<Vec<Hi
     let hits = parse_duckduckgo(&body, max);
     if hits.is_empty() && (body.contains("anomaly") || body.contains("captcha")) {
         return Err("DuckDuckGo is rate-limiting searches right now. For reliable search, add a free \
-                    Tavily key in Settings → Web search."
+                    Tavily key in Settings → Web & services."
             .into());
     }
     Ok(hits)

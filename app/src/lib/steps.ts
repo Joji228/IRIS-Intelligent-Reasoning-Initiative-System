@@ -26,15 +26,16 @@ export function planOf(rounds: Round[]): PlanStep[] | null {
 /** Rounds before the last that are an answer, not a remark between steps: no tools, only text. */
 export const saidEarlier = (rounds: Round[]) => rounds.filter((r) => r.content.trim() && !r.tools.length);
 
-/** One sentence of the model's thoughts: the last whole one, without markdown. */
-export function thought(text: string): string {
+/** One sentence of the model's thoughts: the last whole one, without markdown. While they
+ *  are still coming in (`live`), nothing until there is a whole one. */
+export function thought(text: string, live = false): string {
   const parts = text
     .replace(/```[\s\S]*?(```|$)/g, ' ')
     .split(/(?<=[.!?;:\u037e])\s+|\n+/)
     .map((s) => s.replace(/^\s*(?:[-*#>]+|\d+[.)])\s+/, '').replace(/[*_`]/g, '').trim())
     .filter((s) => /\p{L}{2}/u.test(s) && !/characters in the middle not shown/.test(s));
   const whole = parts.filter((s) => /[.!?]$/.test(s) && s.length > 15);
-  return whole.at(-1) ?? parts.at(-1) ?? '';
+  return whole.at(-1) ?? (live ? '' : (parts.at(-1) ?? ''));
 }
 
 /** The command a step ran, on one line. */

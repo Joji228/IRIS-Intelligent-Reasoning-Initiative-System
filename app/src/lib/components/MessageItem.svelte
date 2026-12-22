@@ -75,6 +75,8 @@
     message.rounds?.length ? message.rounds : [{ reasoning: message.reasoning, content: message.content, tools: [] }],
   );
   const lastRound = $derived(rounds[rounds.length - 1]);
+  /** Its answer is being written (the cursor is on it). */
+  const writing = $derived(streaming && !!lastRound.content && lastRound.tools.length === 0);
   const idle = $derived(streaming && !lastRound.content && !lastRound.reasoning && lastRound.tools.length === 0);
   // Every agent's tool steps fold into one box; only its answer (the last
   // round, once it has no tools) and steps waiting for the user stay out.
@@ -220,7 +222,7 @@
           {#if lastRound.reasoning}
             <Thinking text={lastRound.reasoning} live={streaming && !lastRound.content} />
           {/if}
-          {#if lastRound.content}{@render replyText(lastRound.content)}{/if}
+          {#if lastRound.content}{@render replyText(lastRound.content, writing)}{/if}
           {#each lastRound.tools.filter((t) => t.name === 'ask_user') as step (step.id)}
             <QuestionCard {step} {answer} live={!streaming} />
           {/each}
@@ -232,7 +234,7 @@
           <Thinking text={round.reasoning} live={streaming && isLastRound && !round.content && round.tools.length === 0} />
         {/if}
         {#if round.content}
-          {@render replyText(round.content)}
+          {@render replyText(round.content, writing && isLastRound)}
         {/if}
         {#if round.tools.length}
           <div class="my-2.5 space-y-1.5">
@@ -250,8 +252,9 @@
 
       {#if idle}
         <div class="flex items-center gap-2.5 py-1 text-[14px]"><AgentAvatar {agent} size={26} working /><span class="shimmer font-medium">{agent ? app.statusLine(agent.id) : 'Thinking…'}</span></div>
-      {:else if streaming && lastRound.content && lastRound.tools.length === 0}
-        <span class="ml-0.5 inline-block h-4 w-[3px] translate-y-0.5 animate-pulse rounded-full bg-accent-hi"></span>
+      {:else if writing}
+        <!-- The room its buttons will take, so nothing moves when it's done -->
+        <div class="mt-1.5 h-[26px]"></div>
       {/if}
 
       {#if message.status === 'error'}
@@ -312,15 +315,15 @@
   </div>
 {/if}
 
-{#snippet replyText(text: string)}
+{#snippet replyText(text: string, live = false)}
   <!-- A voice-call reply: what was said aloud, then a divider, then the details only shown here. -->
   {@const parts = splitDetails(text)}
-  {#if parts.spoken}<div class="reply"><Markdown text={parts.spoken} /></div>{/if}
+  {#if parts.spoken}<div class="reply"><Markdown text={parts.spoken} live={live && parts.details === null} /></div>{/if}
   {#if parts.details !== null}
     <div class="my-2 flex items-center gap-2 text-[10.5px] tracking-wide text-faint uppercase select-none" aria-label="Details, not read aloud">
       <span class="h-px flex-1 bg-line"></span>Details<span class="h-px flex-1 bg-line"></span>
     </div>
-    {#if parts.details}<div class="reply"><Markdown text={parts.details} /></div>{/if}
+    {#if parts.details}<div class="reply"><Markdown text={parts.details} {live} /></div>{/if}
   {/if}
 {/snippet}
 

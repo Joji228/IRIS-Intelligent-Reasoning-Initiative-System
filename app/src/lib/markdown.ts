@@ -118,6 +118,16 @@ function installHooks() {
   });
 }
 
+/** The parts of a text that can be rendered one by one (paragraphs, lists, code blocks…), so a
+ *  reply being written only redraws its last one. One part when they depend on each other. */
+export function markdownBlocks(text: string): string[] {
+  // Link definitions ("[1]: https://…") count for the whole text; HTML can span several parts.
+  if (/^ {0,3}\[[^\]\n]+\]:/m.test(text)) return [text];
+  const tokens = marked.lexer(text);
+  if (tokens.some((t) => t.type === 'html')) return [text];
+  return tokens.filter((t) => t.type !== 'space').map((t) => t.raw);
+}
+
 export function renderMarkdown(text: string): string {
   installHooks();
   const html = marked.parse(text, { async: false }) as string;

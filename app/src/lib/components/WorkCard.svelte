@@ -13,7 +13,9 @@
   import ToolCard from './ToolCard.svelte';
 
   let { rounds, live }: { rounds: Round[]; live: boolean } = $props();
-  let open = $state(false);
+  // Folded, unless all of the thinking is to be seen: it is in here, between the steps.
+  let picked = $state<boolean | null>(null);
+  const open = $derived(picked ?? app.fullThinking);
 
   const steps = $derived(rounds.flatMap((r) => r.tools));
   const argOf = (args: string, key: string) => {
@@ -129,7 +131,7 @@
     class="flex max-w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-[13px] transition hover:bg-hover {waitingOn
       ? 'bg-warn/10'
       : ''}"
-    onclick={() => (open = !open)}
+    onclick={() => (picked = !open)}
     aria-expanded={open}
   >
     {#if helpers.length}

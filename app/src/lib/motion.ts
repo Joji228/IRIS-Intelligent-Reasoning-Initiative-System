@@ -1,5 +1,5 @@
 // How things come and go, the same everywhere: menus and windows grow out of where they
-// belong and shrink back, folded parts slide open. All of it obeys Settings → Appearance →
+// belong and shrink back, folded parts slide open. All of it obeys Settings → Look & chat →
 // Animations.
 import { cubicInOut, cubicOut } from 'svelte/easing';
 import { slide, type TransitionConfig } from 'svelte/transition';

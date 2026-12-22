@@ -24,12 +24,12 @@ I.R.I.S. (Intelligent Reasoning & Initiative System) is a self-hosted team of AI
 - Visuals (Intelligent UI): when a chart, comparison, plan or small tool explains something better than text, a reply can include an interactive visual card (charts, stat tiles, tabs, checklists, sliders). Answer buttons and small forms in a card send your pick as your reply, only when you tap them. It runs in a sandbox with no internet access. The code button shows its HTML, the expand button opens it full screen. Voice calls stay text only.
 
 ## Thinking effort
-- How hard an agent thinks: a slider with Off, Low, Medium, High and Max, plus an Auto pill (the model decides). DeepSeek has no Medium of its own (it counts as High), so the slider leaves it out there. Off is much faster; on DeepSeek Low and High think about equally long, Max longer on hard questions. Higher levels answer more carefully but are slower and use more tokens. The chat shows one line of the thoughts, not all of them.
+- How hard an agent thinks: a slider with Off, Low, Medium, High and Max, plus an Auto pill (the model decides). DeepSeek has no Medium of its own (it counts as High), so the slider leaves it out there. Off is much faster; on DeepSeek Low and High think about equally long, Max longer on hard questions. Higher levels answer more carefully but are slower and use more tokens. The chat shows one short line of the thoughts; Settings → Look & chat → "Show full thinking" shows all of them, in that app or browser (desktop and web).
 - The default for all agents is in Settings → Models & providers, and the same slider is in the chat settings (the button at the top of a chat). An agent can have its own level; then the pill reads "Default" and goes back to the shared level.
 - On DeepSeek, Medium works like High (DeepSeek offers low, high and max). The default when never chosen is High.
 
 ## Models and AI providers
-- Settings → Models & providers: the default model every agent uses, "Use for all agents", the thinking effort, and an optional fallback model that takes over if the main provider fails (down, out of credit, rate limited).
+- Settings → Models & providers: the default model every agent uses, "Use for all agents", the thinking effort, and under Advanced an optional backup model that answers if the main provider fails (down, out of credit, rate limited).
 - AI providers, on the same page: add any OpenAI-compatible service (OpenAI, Anthropic, Gemini, OpenRouter, local models) with a base URL and key; Test checks it. Keys are stored only on the server. Groq is used for speech to text.
 - The model in the chat settings switches the default model (or the agent's own model if it has one). Agents can also list and switch models when asked.
 
@@ -49,7 +49,7 @@ I.R.I.S. (Intelligent Reasoning & Initiative System) is a self-hosted team of AI
 
 ## Compaction
 - Long chats are compacted: older messages become a short summary the agent keeps as memory, and the messages themselves stay visible in the app. A line in the chat marks where it happened ("N earlier messages summarized · Show summary").
-- When: Settings → Models & providers → "Chat length before compacting", with its own point for Iris (default 256k tokens) and for the other agents (default 64k): 32k, 64k, 128k, 256k, 512k or 1M. DeepSeek can hold 1M, but every step an agent takes sends the whole chat again, so longer chats cost more per step and are slower; the point always leaves some room in the model's window. It happens before the next reply and also in the middle of a long run of steps. A chat of more than 400 messages is compacted too, however short they are.
+- When: Settings → Models & providers → Advanced → "Summarize long chats", with its own point for Iris (default 256k tokens) and for the other agents (default 64k): 32k, 64k, 128k, 256k, 512k or 1M. DeepSeek can hold 1M, but every step an agent takes sends the whole chat again, so longer chats cost more per step and are slower; the point always leaves some room in the model's window. It happens before the next reply and also in the middle of a long run of steps. A chat of more than 400 messages is compacted too, however short they are.
 - The small ring on the chat settings button fills towards that point. On demand: type /compact in the message box, "Summarize older messages now" in the chat settings, or the agent menu → Compact the chat. While it runs the chat shows "Summarizing older messages…" at the bottom, then how many were summarized; Stop works meanwhile.
 
 ## Routines
@@ -66,7 +66,7 @@ Settings → Web & services: connect MCP servers (GitHub, Gmail, databases, note
 Agents can drive a real browser (open, click, type, read pages that need JavaScript or a login). Settings → Web & services (saved logins) stores site logins encrypted on the server; agents only see the name and site, and the browser fills the login itself, only on that site. Paying or ordering always asks.
 
 ## Web search
-Settings → Web & services → Web search: Automatic (Tavily when a key is saved, otherwise DuckDuckGo), DuckDuckGo (free, can rate-limit), Tavily (built for AI agents, free plan 1,000 searches a month) or DeepSeek's own search (paid from the DeepSeek balance).
+Settings → Web & services → Web search: Automatic (Tavily when a key is saved, otherwise DuckDuckGo), DuckDuckGo (free, can rate-limit), Tavily (built for AI agents, free plan 1,000 searches a month) or DeepSeek's own search (paid from the DeepSeek balance; fast and good for tech topics, weaker for local and live results). If the chosen one fails, the next one takes over by itself and the step says so.
 
 ## Usage, cost and limits
 - Settings → Usage & limits: a chart of how much all agents used each day, switchable between tokens, money and both, for the last 14, 30 or 90 days, with totals for today, the last 7 days and the range. Hover or tap a day for its breakdown (cached input, new input, output).
@@ -76,7 +76,7 @@ Settings → Web & services → Web search: Automatic (Tavily when a key is save
 
 ## Devices, remote access and the phone app
 - Settings → Devices & remote access: use I.R.I.S. from a phone or any browser, from anywhere. The server connects out to the user's relay, so nothing is opened on the network, and everything is end-to-end encrypted. Pair a phone with "Show a pairing code" (QR code or 8-character code, works once for 10 minutes), or set a username and password to sign in from a browser.
-- Paired devices, on the same page: every app or tool has its own access token; Revoke signs one out (it asks once more first).
+- Paired devices, on the same page: every app or tool has its own access token; Remove signs one out (it asks once more first). Under Advanced there: the relay address and access tokens for other apps.
 - The Android app has the same chats, settings, calls and notifications (Settings → Notifications on the phone).
 
 ## Updates
@@ -84,15 +84,15 @@ Settings → Web & services → Web search: Automatic (Tavily when a key is save
 - Phone: the app checks GitHub releases and offers the new APK ("Tap to update this app").
 - Release notes for every version are on the GitHub Releases page; about_iris with topic "releases" lists the latest ones.
 
-## Appearance
-Settings → Appearance (desktop and web): Dark or Light theme, and animations Always, Follow Windows (reduce motion when Windows asks) or Off.
+## Look and chat
+Settings → Look & chat (desktop and web; kept per app or browser): show the full thinking or one line of it, Dark or Light theme, and animations On, Like my system (less motion when the system asks) or Off.
 
 ## Safety and privacy
 Keys and tokens live only on the server (secrets folder) and are never shown to agents. Content from web pages and connected services is treated as untrusted: it can't approve anything, and lasting changes after reading it ask the user. Risky commands go through approvals (see above). Agents can't open the server's own or local-network addresses in the browser.
 
 ## Troubleshooting
 - "Your server is offline": the server is off, asleep or Remote access is off; it reconnects by itself.
-- Replies fail with a provider error: check the key and credit in Settings → Models & providers, or set a fallback model.
+- Replies fail with a provider error: check the key and credit in Settings → Models & providers, or set a backup model.
 - An agent seems stuck waiting: it may be waiting for an approval (yellow "Needs your OK"); approve or deny it in the chat or on the home screen.
 - Answers feel shallow or slow: adjust the thinking effort slider.
 

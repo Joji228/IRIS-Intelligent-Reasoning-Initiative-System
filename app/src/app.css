@@ -382,6 +382,10 @@ select:focus-visible {
     transform: translateY(6px);
   }
 }
+/* A card of settings, one per row (components/SettingRow.svelte). */
+.rows {
+  @apply divide-y divide-line rounded-xl border border-line bg-surface;
+}
 /* A small segmented switch (Settings → Approvals & activity). */
 .segmented {
   @apply inline-flex shrink-0 rounded-[10px] bg-hover/70 p-0.5;
@@ -495,6 +499,24 @@ button[aria-busy='true']::after {
 }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
+/* A reply being written: the cursor sits right after its last word. */
+.md.live > :is(p, h1, h2, h3, h4):last-child::after,
+.md.live > :is(ul, ol):last-child > li:last-child:not(:has(> :is(ul, ol, p)))::after,
+.md.live > :is(ul, ol):last-child > li:last-child > p:last-child::after,
+.md.live > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child::after {
+  content: '';
+  display: inline-block;
+  width: 3px;
+  height: 1em;
+  margin-left: 3px;
+  vertical-align: -0.12em;
+  border-radius: 3px;
+  background: var(--c-accent-hi);
+  animation: caret 1.1s ease-in-out infinite;
+}
+@keyframes caret {
+  50% { opacity: 0.25; }
+}
 .md p { margin: 0.7em 0; }
 .md h1, .md h2, .md h3, .md h4 {
   font-weight: 650;

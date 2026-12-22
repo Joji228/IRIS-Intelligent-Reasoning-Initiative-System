@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tip } from '../tooltip';
   // Settings → Usage: tokens and money per day, with totals for today, the last
   // 7 days and the whole range. A switch shows tokens, money or both (both: bars
   // for tokens, a line for money). Hover or tap a day for its breakdown.
@@ -222,14 +223,13 @@
   </div>
 
   {#if data}
-    <p class="hint">
-      {#if data.days.some((d) => d.cached)}{Math.round(data.cache_rate * 100)}% of input came from DeepSeek's cache, which costs a fraction of new input.{/if}
-      {#if data.prices}
-        Prices for {data.prices.model}: ${data.prices.cached} cached / ${data.prices.input} new input / ${data.prices.output} output
-        per 1M tokens at peak hours (01–04 and 06–10 UTC on weekdays), half the rest of the time.
-      {/if}
-      Amounts marked ≈ include days from before the cache split was recorded, so they're estimates. Money is worked out
-      from the price list; your DeepSeek balance is the final word.
+    {@const p = data.prices}
+    <p
+      class="hint"
+      use:tip={p ? `Per 1M tokens on ${p.model}: $${p.cached} read again, $${p.input} new, $${p.output} written. Half of that outside peak hours (01–04 and 06–10 UTC on weekdays).` : ''}
+    >
+      {#if data.days.some((d) => d.cached)}{Math.round(data.cache_rate * 100)}% of what agents read came from DeepSeek's cache, at a fraction of the price.{/if}
+      Money is worked out from the price list (≈ is a rough estimate); your DeepSeek balance has the last word.
     </p>
   {/if}
 </div>

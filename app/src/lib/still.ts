@@ -29,7 +29,7 @@ function wake() {
   timer = setTimeout(() => set(true), IDLE_MS);
 }
 
-/** The user wants no motion (Settings → Appearance, or the system's setting). */
+/** The user wants no motion (Settings → Look & chat, or the system's setting). */
 export function motionOff() {
   const m = document.documentElement.dataset.motion;
   return m === 'off' || (m === 'system' && matchMedia('(prefers-reduced-motion: reduce)').matches);

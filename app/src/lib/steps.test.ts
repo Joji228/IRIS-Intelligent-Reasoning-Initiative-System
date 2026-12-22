@@ -66,6 +66,8 @@ test('a command goes by what it is for', () => {
 test('thoughts are one sentence: the last whole one', () => {
   assert.equal(thought('The user wants the disk space. I should run **Get-PSDrive** first. Then may'), 'I should run Get-PSDrive first.');
   assert.equal(thought('Hm'), 'Hm');
+  assert.equal(thought('The user wa', true), '');
+  assert.equal(thought('The user wants a table. I sho', true), 'The user wants a table.');
   assert.equal(thought('- Check `a.txt` for the port number.\n```js\nlet a = 1.\n```'), 'Check a.txt for the port number.');
   assert.equal(thought('  \n'), '');
 });

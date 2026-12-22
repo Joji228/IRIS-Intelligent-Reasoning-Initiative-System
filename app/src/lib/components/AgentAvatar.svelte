@@ -1160,7 +1160,7 @@
     transition: none !important;
   }
 
-  /* Motion setting (Settings → Appearance): "system" follows Windows'
+  /* Motion setting (Settings → Look & chat): "system" follows Windows'
      reduce-motion signal, "off" always stops the orbs. */
   @media (prefers-reduced-motion: reduce) {
     :global(:root[data-motion='system']) .orb *,

@@ -91,3 +91,43 @@ test('a jump to an older message is left alone', () => {
   box.size(2100);
   assert.equal(box.top, 300);
 });
+
+test('a wheel turned up lets go at once, before the view has moved', () => {
+  box.dispatchEvent(Object.assign(new Event('wheel'), { deltaY: -100 }));
+  box.size(2300); // new text, a frame before the smooth wheel starts
+  assert.equal(box.top, 1500);
+  box.scrollTop = 1499; // its first, tiny step must not count as "back at the bottom"
+  box.dispatchEvent(new Event('scroll'));
+  box.size(2400);
+  assert.equal(box.top, 1499);
+});
+
+test('glides to new text, and holds still while the view is in use', () => {
+  let frames: (() => void)[] = [];
+  const run = (n: number) => {
+    for (let i = 0; i < n && frames.length; i++) frames.shift()!();
+  };
+  Object.assign(globalThis, {
+    requestAnimationFrame: (cb: () => void) => frames.push(cb),
+    cancelAnimationFrame: () => (frames = []),
+    document: { hidden: false, documentElement: { dataset: { motion: 'always' } } },
+  });
+  try {
+    box.size(2100);
+    assert.ok(box.top > 1500 && box.top < 1600);
+    run(120);
+    assert.equal(box.behind, 0);
+    box.dispatchEvent(new Event('pointerdown')); // selecting text
+    box.size(2200);
+    run(20);
+    assert.equal(box.top, 1600);
+    // Far behind (a chat just opened): there at once.
+    win.dispatchEvent(new Event('pointerup'));
+    f.stick();
+    box.size(9000);
+    run(1);
+    assert.equal(box.behind, 0);
+  } finally {
+    for (const k of ['requestAnimationFrame', 'cancelAnimationFrame', 'document']) delete (globalThis as Record<string, unknown>)[k];
+  }
+});

@@ -66,7 +66,7 @@
   // Only among the newest few: older messages being loaded must not count.
   const mine = $derived(app.messages.slice(-3).filter((m) => m.role === 'user' && !fromEngine(m.content)).at(-1)?.id);
   $effect(() => {
-    if (mine) void tick().then(follower.stick);
+    if (mine) void tick().then(() => follower.stick(true));
   });
 
   // An older message opened from search: stop following and let the view go there.
@@ -257,7 +257,7 @@
       <button
         class="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line-strong bg-elevated px-3 py-1.5 text-[12px] text-muted shadow-[var(--shadow-pop)] transition hover:text-text"
         transition:pop={{ from: 'bottom' }}
-        onclick={follower.stick}
+        onclick={() => follower.stick(true)}
       >
         <ArrowDown size={13} /> Latest
       </button>

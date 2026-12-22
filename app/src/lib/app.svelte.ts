@@ -6,6 +6,7 @@
 
 import { tick } from 'svelte';
 import { layout } from './layout.svelte';
+import { nextWords } from './flow';
 import { orbState, phrases } from './orbs';
 import {
   Archive,
@@ -117,6 +118,9 @@ export const RAIL_LIST_DEFAULT = 264;
 /** Folded: only the orbs. */
 export const RAIL_DEFAULT = 64;
 
+/** How often new reply text is drawn, in ms. */
+const FLOW_MS = 33;
+
 /** How many messages a chat opens with; older ones load when scrolling up. */
 const PAGE = 40;
 
@@ -224,6 +228,8 @@ class IrisApp {
    * remote-desktop sessions often switch on by themselves.
    */
   motion = $state<'always' | 'system' | 'off'>('always');
+  /** Show everything the model thinks, not one line of it (this device). */
+  fullThinking = $state<boolean>(stored('iris.fullThinking', false));
 
   // ---- derived helpers ---------------------------------------------------
 
@@ -880,6 +886,8 @@ class IrisApp {
       if (seq !== this.openSeq || v.kind !== 'agent' || v.agentId !== agentId) return;
       this.view = { kind: 'agent', agentId, threadId: detail.thread.id };
       this.thread = detail.thread;
+      // (It has everything that came in until now.)
+      this.incoming.clear();
       this.messages = detail.messages;
       this.older = detail.older ?? 0;
     } catch (e) {
@@ -1049,6 +1057,8 @@ class IrisApp {
       // The user may have navigated elsewhere while this loaded.
       if (this.view.kind === 'agent' && this.view.threadId === threadId) {
         this.thread = detail.thread;
+        // (It has everything that came in until now.)
+        this.incoming.clear();
         this.messages = detail.messages;
         this.older = detail.older ?? 0;
       }
@@ -1224,6 +1234,44 @@ class IrisApp {
 
   // ---- live events -----------------------------------------------------------------
 
+  /** Reply text that arrived but isn't on screen yet: message id, then round. */
+  private incoming = new Map<string, { thread: string; message: string; round: number; content: string; reasoning: string }>();
+  private incomingTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Puts what arrived on screen, a little at a time, so words flow in instead of coming in
+   *  bursts (and the reply isn't drawn anew for every word). */
+  private showIncoming = () => {
+    this.incomingTimer = undefined;
+    for (const [key, d] of this.incoming) {
+      const m = this.thread?.id === d.thread ? this.messages.find((m) => m.id === d.message) : undefined;
+      if (!m) {
+        this.incoming.delete(key);
+        continue;
+      }
+      if (!m.rounds) m.rounds = [];
+      while (m.rounds.length <= d.round) m.rounds.push({ reasoning: '', content: '', tools: [] } as Round);
+      const r = m.rounds[d.round];
+      if (d.reasoning) {
+        r.reasoning += d.reasoning;
+        m.reasoning += d.reasoning;
+        d.reasoning = '';
+      }
+      const [now, later] = nextWords(d.content, document.hidden);
+      if (now) {
+        r.content += now;
+        m.content += now;
+      }
+      d.content = later;
+      if (!later) this.incoming.delete(key);
+    }
+    if (this.incoming.size) this.incomingTimer = setTimeout(this.showIncoming, FLOW_MS);
+  };
+
+  /** The engine sent the reply as it stands: what was still waiting is in it. */
+  private dropIncoming(message: string) {
+    for (const [key, d] of this.incoming) if (d.message === message) this.incoming.delete(key);
+  }
+
   private onEvent(e: IrisEvent) {
     // A voice call hears the same live events (its replies, steps and approvals).
     if (call.active) call.onEvent(e);
@@ -1248,6 +1296,7 @@ class IrisApp {
         this.upsertMessage(e.message);
         break;
       case 'message_completed':
+        this.dropIncoming(e.message.id);
         this.upsertMessage(e.message);
         // A dictated message gets its answer read aloud.
         if (voice.autoSpeak && e.message.role === 'assistant' && this.thread?.id === e.message.thread_id) {
@@ -1259,25 +1308,21 @@ class IrisApp {
         this.messages = this.messages.filter((m) => m.id !== e.message_id);
         break;
       case 'message_delta': {
+        // Its answer has begun (the engine only says "thinking").
+        const run = this.running[e.thread_id];
+        if (e.content?.trim() && run?.activity === 'thinking') run.activity = 'writing';
         if (this.thread?.id !== e.thread_id) break;
-        const m = this.messages.find((m) => m.id === e.message_id);
-        if (m) {
-          if (!m.rounds) m.rounds = [];
-          while (m.rounds.length <= e.round) m.rounds.push({ reasoning: '', content: '', tools: [] } as Round);
-          const r = m.rounds[e.round];
-          if (e.content) {
-            r.content += e.content;
-            m.content += e.content;
-          }
-          if (e.reasoning) {
-            r.reasoning += e.reasoning;
-            m.reasoning += e.reasoning;
-          }
-        }
+        const key = `${e.message_id}/${e.round}`;
+        const waiting = this.incoming.get(key) ?? { thread: e.thread_id, message: e.message_id, round: e.round, content: '', reasoning: '' };
+        waiting.content += e.content ?? '';
+        waiting.reasoning += e.reasoning ?? '';
+        this.incoming.set(key, waiting);
+        this.incomingTimer ??= setTimeout(this.showIncoming, 0);
         break;
       }
       case 'message_progress': {
         if (this.thread?.id !== e.thread_id) break;
+        this.dropIncoming(e.message_id);
         const m = this.messages.find((m) => m.id === e.message_id);
         if (m) m.rounds = e.rounds;
         break;
@@ -1446,6 +1491,11 @@ class IrisApp {
     } catch {
       /* storage unavailable */
     }
+  }
+
+  setFullThinking(on: boolean) {
+    this.fullThinking = on;
+    store('iris.fullThinking', on);
   }
 
   setMotion(motion: 'always' | 'system' | 'off') {

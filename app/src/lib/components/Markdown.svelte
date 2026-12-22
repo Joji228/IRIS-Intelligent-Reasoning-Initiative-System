@@ -1,13 +1,33 @@
 <script lang="ts">
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { inDesktopApp } from '../connection';
-  import { renderMarkdown } from '../markdown';
+  import { mend } from '../flow';
+  import { markdownBlocks, renderMarkdown } from '../markdown';
   import { splitVisuals } from '../visual';
   import Visual from './Visual.svelte';
 
-  let { text }: { text: string } = $props();
+  let { text, live = false }: { text: string; /** Still being written. */ live?: boolean } = $props();
   // ```visual blocks become cards; the rest is Markdown. Most replies are one part.
-  const parts = $derived(splitVisuals(text).map((p) => (p.kind === 'md' ? { ...p, html: renderMarkdown(p.text) } : p)));
+  // Each block of it is rendered once: while a reply is written only its last block changes,
+  // so what is above keeps its place, its selection and its scrolled code.
+  let rendered = new Map<string, string>();
+  const parts = $derived.by(() => {
+    const kept = new Map<string, string>();
+    const html = (raw: string) => {
+      const done = kept.get(raw) ?? rendered.get(raw) ?? renderMarkdown(raw);
+      kept.set(raw, done);
+      return done;
+    };
+    const segments = splitVisuals(text);
+    const out = segments.map((p, i) => {
+      if (p.kind !== 'md') return p;
+      const blocks = markdownBlocks(p.text);
+      if (live && i === segments.length - 1 && blocks.length) blocks.push(mend(blocks.pop()!));
+      return { kind: p.kind, blocks: blocks.map(html) };
+    });
+    rendered = kept;
+    return out;
+  });
 
   // Copy buttons in code blocks, and links that open in the real browser
   // instead of navigating the app window.
@@ -32,10 +52,10 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="md selectable" {onclick}>
+<div class="md selectable {live ? 'live' : ''}" {onclick}>
   {#each parts as part, i (i)}
     {#if part.kind === 'md'}
-      {@html part.html}
+      {#each part.blocks as block, b (b)}{@html block}{/each}
     {:else}
       {#key part.closed ? part.html : ''}
         <Visual title={part.title} html={part.html} closed={part.closed} />

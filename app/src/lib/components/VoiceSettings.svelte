@@ -12,6 +12,8 @@
   import { canSpeak, Speaker, voicesFor, type VoiceChoice } from '../call/speaker.svelte';
   import type { VoiceStatus } from '../types';
   import Select from './Select.svelte';
+  import SettingRow from './SettingRow.svelte';
+  import Switch from './Switch.svelte';
 
   const p = $derived(voicePrefs.value);
   let status = $state<VoiceStatus | null>(null);
@@ -105,13 +107,13 @@
 {/snippet}
 
 <h3 class="text-[15px] font-semibold">Voice & calls</h3>
-<p class="mb-5 text-[12.5px] text-faint">Call an agent from its chat (the phone button), in English or Greek. You talk, it answers out loud.</p>
+<p class="mb-5 text-[12.5px] text-faint">Call an agent with the phone button in its chat, in English or Greek.</p>
 
 <div class="space-y-4">
   <!-- Speech to text -->
-  <div class="rounded-xl border border-line p-4">
+  <div class="rounded-xl border border-line bg-surface p-4">
     <div class="text-[14px] font-semibold">Speech to text</div>
-    <p class="mb-3 text-[12.5px] text-faint">Your voice becomes text on your server, using Groq's free Whisper.</p>
+    <p class="mb-3 text-[12.5px] text-faint">Your voice goes through your server to Groq, which turns it into text for free.</p>
     <div class="flex items-center gap-2 text-[13px]">
       {#if !status && !failed}
         <span class="text-muted">Asking the server…</span>
@@ -140,18 +142,17 @@
         <p class="mt-2 text-[12px] text-faint">How many spoken turns you have left today shows here after your first one.</p>
       {/if}
     {/if}
-    <p class="mt-3 text-[12px] text-faint">Your voice clips go through your server to Groq to be turned into text. The free plan allows about 2,000 spoken turns a day.</p>
     <div class="mt-3.5">
       <div class="label">What you speak</div>
       {@render chips<'' | 'el' | 'en'>([['', 'English + Greek'], ['el', 'Ελληνικά'], ['en', 'English']], p.language, (v) => set('language', v))}
-      <p class="mt-1.5 text-[11.5px] text-faint">Calls understand English and Greek only. "English + Greek" picks the right one each time; pick one language if it ever gets confused.</p>
+      <p class="mt-1.5 text-[11.5px] text-faint">Pick one language if it ever mixes them up.</p>
     </div>
   </div>
 
   <!-- Voices -->
-  <div class="rounded-xl border border-line bg-surface/60 p-4">
+  <div class="rounded-xl border border-line bg-surface p-4">
     <div class="text-[14px] font-semibold">Voices</div>
-    <p class="mb-3 text-[12.5px] text-faint">Replies are spoken by this {inWebLink ? 'browser' : 'computer'}'s own voices. Nothing is downloaded.</p>
+    <p class="mb-3 text-[12.5px] text-faint">Replies are spoken by this {inWebLink ? 'browser' : 'computer'}'s own voices.</p>
     {#if !canSpeak()}
       <p class="text-[13px] text-warn">This browser can't speak. Calls still work, but replies won't be read aloud.</p>
     {:else}
@@ -186,7 +187,6 @@
       <div class="label">Speed</div>
       {@render chips<VoiceSettings['speed']>([['slow', 'Slower'], ['normal', 'Normal'], ['fast', 'Faster']], p.speed, (v) => set('speed', v))}
       <div class="mt-4 border-t border-line pt-4">
-        <p class="mb-2 text-[12px] text-faint">A reply is read sentence by sentence, each in its own language; the part after [details] stays silent.</p>
         {@render testButton('mixed', 'Test a mixed paragraph')}
         {#if testing && speaker.nowSaying}<p class="mt-2 text-[13px] text-muted">“{speaker.nowSaying}”</p>{/if}
       </div>
@@ -194,17 +194,16 @@
   </div>
 
   <!-- Calls -->
-  <div class="rounded-xl border border-line bg-surface/60 p-4">
-    <div class="mb-3 text-[14px] font-semibold">Calls</div>
-    {#each [['interrupt', 'Interrupt by talking', 'Start talking and it stops to listen. With speakers (no headphones) it needs you to speak up.'], ['sayProgress', 'Say what it\'s doing', 'A short line while it searches or works.']] as const as [key, title, hint] (key)}
-      <label class="mb-3 flex cursor-pointer items-start gap-3">
-        <input type="checkbox" class="mt-0.5 size-4 accent-[var(--c-accent)]" checked={p[key]} onchange={(e) => set(key, e.currentTarget.checked)} />
-        <span><span class="block text-[13.5px] font-medium">{title}</span><span class="block text-[12px] text-faint">{hint}</span></span>
-      </label>
+  <div class="rows">
+    <div class="px-4 py-3.5 text-[14px] font-semibold">Calls</div>
+    {#each [['interrupt', 'Interrupt by talking', 'It stops to listen when you start talking. Works best with headphones.'], ['sayProgress', 'Say what it\'s doing', 'A short line while it searches or works.']] as const as [key, title, hint] (key)}
+      <SettingRow {title} {hint}><Switch on={p[key]} label={title} onclick={() => set(key, !p[key])} /></SettingRow>
     {/each}
+    <div class="px-4 py-3.5">
     <div class="label">Wait before answering</div>
     {@render chips<VoiceSettings['wait']>([['short', 'Short · 0.5 s'], ['normal', 'Normal · 0.8 s'], ['long', 'Long · 1.2 s']], p.wait, (v) => set('wait', v))}
     <p class="mt-1.5 text-[11.5px] text-faint">How long you stay quiet before your turn counts as finished.</p>
+    </div>
   </div>
 </div>
 

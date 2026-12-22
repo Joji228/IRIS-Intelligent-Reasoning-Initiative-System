@@ -52,6 +52,8 @@ pub const LIVE_OUTPUT_CHARS: usize = 1_500;
 /// A reply is continued after at most this many restarts, and only if it is this fresh.
 const MAX_RESUMES: i64 = 2;
 const RESUME_WITHIN_MS: i64 = 24 * 3_600_000;
+/// Reply text goes out to the apps at most this often.
+const DELTA_EVERY: std::time::Duration = std::time::Duration::from_millis(40);
 /// Deep research reads many sources, so it gets more steps.
 const MAX_RESEARCH_ROUNDS: usize = 45;
 /// How a message asking for deep research starts (the app's Research switch
@@ -549,7 +551,7 @@ impl Reply<'_> {
         let Some(primary) = self.state.resolve_model(self.agent) else {
             return self.finish(
                 MessageStatus::Error,
-                Some("No AI provider is set up yet. Add one in Settings → AI providers.".into()),
+                Some("No AI provider is set up yet. Add one in Settings → Models & providers.".into()),
                 Totals::default(),
             );
         };
@@ -899,10 +901,10 @@ impl Reply<'_> {
     fn connect(&self, (provider_id, model): &(String, String)) -> Result<Conn, String> {
         let providers = self.state.providers.read().unwrap();
         let Some(p) = providers.get(provider_id) else {
-            return Err(format!("Unknown provider {provider_id:?}. Check Settings → AI providers."));
+            return Err(format!("Unknown provider {provider_id:?}. Check Settings → Models & providers."));
         };
         if p.key_source == crate::providers::KeySource::None && !is_local(&p.base_url) {
-            return Err(format!("No API key is set for {}. Add your key in Settings → AI providers.", p.name));
+            return Err(format!("No API key is set for {}. Add your key in Settings → Models & providers.", p.name));
         }
         Ok(Conn {
             provider_name: p.name.clone(),
@@ -939,26 +941,40 @@ impl Reply<'_> {
         };
         let mut content = String::new();
         let mut reasoning = String::new();
+        // Words that arrived within a moment of each other go out together: a message to every
+        // app (sealed, through the relay) for each single one is a lot of work for nothing.
+        let mut held = (String::new(), String::new());
+        let mut sent: Option<std::time::Instant> = None;
+        let send = |held: &mut (String, String)| {
+            let (text, thinking) = std::mem::take(held);
+            if text.is_empty() && thinking.is_empty() {
+                return;
+            }
+            self.state.emit(Event::MessageDelta {
+                thread_id: self.thread_id.to_owned(),
+                message_id: self.reply_id.to_owned(),
+                round,
+                content: Some(text).filter(|s| !s.is_empty()),
+                reasoning: Some(thinking).filter(|s| !s.is_empty()),
+            });
+        };
         let outcome = {
             let stream = conn.client.stream_chat(&conn.model, messages, opts, |delta| {
-                let (text, thinking) = match delta {
+                match delta {
                     Delta::Content(s) => {
                         content.push_str(&s);
-                        (Some(s), None)
+                        held.0.push_str(&s);
                     }
                     Delta::Reasoning(s) => {
                         reasoning.push_str(&s);
-                        (None, Some(s))
+                        held.1.push_str(&s);
                     }
-                    Delta::ToolCallStarted { .. } => return,
-                };
-                self.state.emit(Event::MessageDelta {
-                    thread_id: self.thread_id.to_owned(),
-                    message_id: self.reply_id.to_owned(),
-                    round,
-                    content: text,
-                    reasoning: thinking,
-                });
+                    Delta::ToolCallStarted { .. } => return send(&mut held),
+                }
+                if sent.is_none_or(|t| t.elapsed() >= DELTA_EVERY) {
+                    sent = Some(std::time::Instant::now());
+                    send(&mut held);
+                }
             });
             tokio::pin!(stream);
             tokio::select! {
@@ -967,6 +983,7 @@ impl Reply<'_> {
             }
             // The stream (and its borrow of `content`/`reasoning`) ends here.
         };
+        send(&mut held);
         (outcome, content, reasoning)
     }
 
@@ -1581,7 +1598,7 @@ async fn execute(st: &AppState, me: &Agent, thread_id: &str, ctx: &ToolContext, 
         tools::ToolOutcome {
             ok: true,
             output: if list.is_empty() {
-                "No saved accounts. The user can add them in Settings → Saved logins.".into()
+                "No saved accounts. The user can add them in Settings → Web & services.".into()
             } else {
                 format!("Saved accounts (use browser_login on the site's sign-in page):\n{}", list.join("\n"))
             },

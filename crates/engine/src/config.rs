@@ -330,7 +330,7 @@ pub struct SearchStatus {
     pub active: String,
 }
 
-/// The key of the DeepSeek provider (Settings → AI providers), if there is one.
+/// The key of the DeepSeek provider (Settings → Models & providers), if there is one.
 fn deepseek_key(cfg: &Config) -> Option<String> {
     cfg.providers
         .iter()
@@ -355,7 +355,8 @@ pub fn search_status(dir: &Path, cfg: &Config) -> SearchStatus {
 
 pub fn search_settings(dir: &Path, cfg: &Config) -> crate::tools::SearchSettings {
     let status = search_status(dir, cfg);
-    let tavily_key = (status.active == "tavily")
+    // (With DeepSeek chosen, Tavily is there for when it fails.)
+    let tavily_key = (status.active != "duckduckgo")
         .then(|| fs::read_to_string(tavily_key_path(dir)).ok().and_then(|k| parse_key_file(&k)))
         .flatten();
     let deepseek_key = (status.active == "deepseek").then(|| deepseek_key(cfg)).flatten();
