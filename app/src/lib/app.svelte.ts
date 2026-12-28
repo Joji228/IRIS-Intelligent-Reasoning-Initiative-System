@@ -569,7 +569,7 @@ class IrisApp {
 
   /**
    * Auto mode for an agent (and the agents it creates): 'off' asks for every
-   * command, 'careful' lets a quick AI check approve safe ones, 'full' runs
+   * command, 'careful' (shown as Auto) asks only when a step needs the user, 'full' runs
    * everything except a short list of dangerous commands.
    */
   async setAgentAuto(agentId: string, mode: AutoMode) {
@@ -580,7 +580,7 @@ class IrisApp {
         mode === 'full'
           ? 'Full auto: only catastrophic commands ask you'
           : mode === 'careful'
-            ? 'Careful auto: an AI check approves safe commands'
+            ? 'Auto: it asks only when something needs you'
             : 'Auto off: every command asks you first',
       );
     } catch (e) {

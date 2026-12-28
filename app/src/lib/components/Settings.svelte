@@ -160,7 +160,7 @@
     autoDefault = mode;
     try {
       await app.api.putAutoDefault(mode);
-      app.toast(mode === 'off' ? 'New agents will ask before every command' : mode === 'careful' ? 'New agents start in Careful auto' : 'New agents start in Full auto');
+      app.toast(mode === 'off' ? 'New agents will ask before every command' : mode === 'careful' ? 'New agents start in Auto' : 'New agents start in Full auto');
     } catch (e) {
       autoDefault = before;
       app.error(e);
@@ -1579,7 +1579,7 @@
         </p>
         {@const modes = [
           { id: 'off', title: 'Ask me', text: 'Every command waits for you.', icon: ShieldOff },
-          { id: 'careful', title: 'Careful auto', text: 'An AI check approves normal, safe steps.', icon: ShieldCheck },
+          { id: 'careful', title: 'Auto', text: 'Ordinary work runs; it asks only when something needs you.', icon: ShieldCheck },
           { id: 'full', title: 'Full auto', text: 'Only catastrophic commands ask you.', icon: Zap },
         ] as const}
         <div class="label">New agents start with</div>
@@ -1615,7 +1615,7 @@
               <div class="segmented" use:glide role="radiogroup" aria-label="Auto mode for {a.name}">
                 {#each modes as m (m.id)}
                   <button role="radio" aria-checked={own === m.id} class={own === m.id ? 'on' : ''} onclick={() => own !== m.id && app.setAgentAuto(a.id, m.id)}>
-                    {m.id === 'off' ? 'Ask' : m.id === 'careful' ? 'Careful' : 'Full'}
+                    {m.id === 'off' ? 'Ask' : m.id === 'careful' ? 'Auto' : 'Full'}
                   </button>
                 {/each}
               </div>

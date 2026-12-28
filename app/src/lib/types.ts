@@ -114,7 +114,7 @@ export interface PendingApproval {
   created_at: number;
   /** Why the automatic check left it to you. */
   reason?: string;
-  /** More to review before deciding: a code change's diff. */
+  /** More to review before deciding: for a `code_` tool the change itself, otherwise a warning to show next to the arguments. */
   detail?: string;
 }
 

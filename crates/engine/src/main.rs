@@ -170,6 +170,7 @@ async fn main() -> Result<()> {
         .unwrap_or(cfg.server.addr.clone())
         .parse()
         .context("server address must look like 0.0.0.0:7700")?;
+    autoapprove::set_own_port(addr.port());
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("cannot listen on {addr} (is I.R.I.S. already running?)"))?;

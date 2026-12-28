@@ -144,7 +144,7 @@ data class PendingApproval(
     val arguments: String = "",
     val summary: String = "",
     val createdAt: Long = 0,
-    /** More to review before deciding: a code change's diff. */
+    /** More to review before deciding: a code change's diff, or a warning (see [toReview]). */
     val detail: String? = null,
     /** Why this one asks although most run by themselves ("It deletes files."). */
     val reason: String? = null,

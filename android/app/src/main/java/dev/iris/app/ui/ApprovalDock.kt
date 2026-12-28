@@ -18,12 +18,16 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,25 +44,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.iris.app.data.IrisViewModel
 import dev.iris.app.data.PendingApproval
-import dev.iris.app.data.askedFor
 import dev.iris.app.data.purposeOf
+import dev.iris.app.data.reviewLines
+import dev.iris.app.data.toReview
 import kotlinx.coroutines.delay
 
 /**
  * A step that waits for you, right above the message box, where your thumb is: what the agent
- * wants, why it asks, and the command itself, in full. One at a time; the open chat's own steps
+ * wants, why it asks, and the command (or what else it would do), in full. One at a time; the open chat's own steps
  * ([agentId]) come first, then those of agents you aren't looking at.
  */
 @Composable
@@ -101,7 +105,9 @@ fun ApprovalDock(vm: IrisViewModel, agentId: String?, modifier: Modifier = Modif
         // Its edge breathes twice, then rests.
         LaunchedEffect(shown.id) { repeat(2) { edge.animateTo(0.35f, tween(600)); edge.animateTo(1f, tween(600)) } }
         Box(
-            Modifier.padding(horizontal = 10.dp).padding(bottom = 6.dp).fillMaxWidth().clip(shape).background(C.elevated)
+            Modifier.padding(horizontal = 10.dp).padding(bottom = 6.dp).fillMaxWidth()
+                // Room for the message box and some of the chat, whatever it says and however large the text.
+                .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.62f).clip(shape).background(C.elevated)
                 .border(1.dp, if (decided == null) C.warn.copy(alpha = 0.55f * edge.value) else C.lineStrong, shape)
                 .semantics { liveRegion = LiveRegionMode.Assertive },
         ) {
@@ -134,42 +140,52 @@ private fun ApprovalBody(vm: IrisViewModel, a: PendingApproval, elsewhere: Boole
     val agent = vm.agent(a.agentId)
     val command = a.tool == "run_command"
     val purpose = remember(a.id) { purposeOf(a.arguments) }
-    val asked = remember(a.id) { askedFor(a.arguments) }
+    val review = remember(a.id) { toReview(a) }
+    val lines = remember(a.id) { reviewLines(review.body) }
+    val list = rememberLazyListState()
+    val scroll = rememberScrollState()
     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Orb(agent, 36.dp, waiting = true, modifier = Modifier.padding(top = 2.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Txt("${agent?.name ?: "An agent"} ${if (command) "wants to run a command" else "asks"}", 12.5.sp, C.faint, maxLines = 1)
-                Txt(purpose.ifEmpty { if (command) "Run a command" else a.summary }, 16.sp, C.text, FontWeight.SemiBold, lineHeight = 21.sp)
-                a.reason?.takeIf { it.isNotBlank() }?.let { Txt(it, 13.sp, C.warn, lineHeight = 18.sp) }
+        // The buttons below always stay in view: where there's little room, this part scrolls.
+        Column(Modifier.weight(1f, fill = false).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Orb(agent, 36.dp, waiting = true, modifier = Modifier.padding(top = 2.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Txt("${agent?.name ?: "An agent"} ${if (command) "wants to run a command" else "asks"}", 12.5.sp, C.faint, maxLines = 1)
+                    Txt(purpose.ifEmpty { if (command) "Run a command" else a.summary }, 16.sp, C.text, FontWeight.SemiBold, lineHeight = 21.sp)
+                    a.reason?.takeIf { it.isNotBlank() }?.let { Txt(it, 13.sp, C.warn, lineHeight = 18.sp) }
+                }
+                if (position != null) Row(
+                    Modifier.press(onClick = onNext).heightIn(min = 40.dp).padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Txt(position, 12.5.sp, C.muted)
+                    Icon(Lucide.ChevronRight, C.muted, 16.dp)
+                }
             }
-            if (position != null) Row(
-                Modifier.press(onClick = onNext).heightIn(min = 40.dp).padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Txt(position, 12.5.sp, C.muted)
-                Icon(Lucide.ChevronRight, C.muted, 16.dp)
+            if (review.remark.isNotEmpty()) Txt(review.remark, 13.sp, C.muted, lineHeight = 18.sp)
+            // In full: nobody should approve a cut-off command.
+            if (review.body.isNotBlank()) SelectionContainer {
+                LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = if (review.isChange) 240.dp else 168.dp)
+                        .background(C.code, RoundedCornerShape(Radius.sm)),
+                    list, contentPadding = PaddingValues(12.dp),
+                ) {
+                    // (Each line keeps its full height, as in one text.)
+                    items(lines) {
+                        val look = style(12.5.sp, if (review.isChange) changeColor(it) else C.text, lineHeight = 18.sp, mono = true)
+                        BasicText(it, style = look.copy(lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)))
+                    }
+                }
             }
         }
-        // In full: nobody should approve a cut-off command.
-        val text = a.detail ?: asked
-        if (text.isNotBlank()) Column {
-            val scroll = rememberScrollState()
-            SelectionContainer {
-                val body = if (a.detail != null) remember(text) { diff(text) } else remember(text) { buildAnnotatedString { append(text) } }
-                BasicText(
-                    body, style = style(12.5.sp, C.text, lineHeight = 18.sp, mono = true),
-                    modifier = Modifier.fillMaxWidth().heightIn(max = if (a.detail != null) 240.dp else 168.dp)
-                        .background(C.code, RoundedCornerShape(Radius.sm)).verticalScroll(scroll).padding(12.dp),
-                )
-            }
-            if (scroll.canScrollForward) Txt("There's more: scroll to see all of it", 12.sp, C.warn, modifier = Modifier.padding(top = 6.dp, start = 2.dp))
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (scroll.canScrollForward || list.canScrollForward) Txt("There's more: scroll to see all of it", 12.sp, C.warn, modifier = Modifier.padding(start = 2.dp))
+        // Deny and Approve take a line of their own where all three don't fit (small phone, large text).
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             if (elsewhere) SmallAction(Lucide.ArrowUpRight, "Open chat") { vm.openAgent(a.agentId) }
-            else if (command && agent != null && !agent.autoApprove) SmallAction(Lucide.ShieldCheck, "Allow safe ones") { onDecide(true, true) }
-            Spacer(Modifier.weight(1f))
-            Button("Deny", { onDecide(false, false) }, primary = false)
-            Button("Approve", { onDecide(true, false) })
+            else if (command && agent != null && vm.asksEveryTime(agent)) SmallAction(Lucide.ShieldCheck, "Switch to Auto") { onDecide(true, true) }
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                Button("Deny", { onDecide(false, false) }, primary = false)
+                Button("Approve", { onDecide(true, false) })
+            }
         }
     }
 }
@@ -183,15 +199,9 @@ private fun SmallAction(icon: androidx.compose.ui.graphics.vector.ImageVector, l
     Txt(label, 13.sp, C.muted, maxLines = 1)
 }
 
-/** A change's added lines green and removed ones red. */
-private fun diff(text: String) = buildAnnotatedString {
-    text.lineSequence().forEachIndexed { i, line ->
-        if (i > 0) append('\n')
-        val color = when {
-            line.startsWith("+") && !line.startsWith("+++") -> C.success
-            line.startsWith("-") && !line.startsWith("---") -> C.danger
-            else -> C.muted
-        }
-        withStyle(SpanStyle(color = color)) { append(line) }
-    }
+/** A change's added lines are green, removed ones red. */
+private fun changeColor(line: String) = when {
+    line.startsWith("+") && !line.startsWith("+++") -> C.success
+    line.startsWith("-") && !line.startsWith("---") -> C.danger
+    else -> C.muted
 }

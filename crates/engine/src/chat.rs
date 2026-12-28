@@ -319,10 +319,14 @@ async fn carry_on(
     let (rounds, ask_again) = settle_rounds(rounds);
     let steps = || rounds.iter().flat_map(|r| &r.tools);
     let read_web = steps().any(|t| crate::outside::taints(&t.name, t.status == ToolStatus::Done, &t.output));
-    let private: String = steps()
+    // Private text the leak check looks for: this reply's own (after a restart), what came with
+    // a task, and what earlier replies read.
+    let mut private: String = steps()
         .filter(|t| t.status == ToolStatus::Done && crate::outside::is_private_result(&t.name, &t.arguments))
         .map(|t| format!("\n{}", t.output))
         .collect();
+    private.push_str(&crate::outside::take_handed(&thread_id));
+    let earlier = state.store.list_messages(&thread_id).map(|m| crate::outside::earlier_private(&m, &reply_id)).unwrap_or_default();
     let plan = steps()
         .filter(|t| t.name == "update_plan" && t.status == ToolStatus::Done)
         .last()
@@ -343,9 +347,11 @@ async fn carry_on(
         granted: Vec::new(),
         read_web: read_web || previous_reply_read_outside_content(&state, &thread_id, &reply_id),
         private,
+        earlier_private: earlier,
         research: false,
         voice: false,
         commands: Vec::new(),
+        cleared: Vec::new(),
         cached_tokens: None,
     };
     let result = reply.generate(&cancel).await;
@@ -507,18 +513,23 @@ struct Reply<'a> {
     /// Tools Iris granted during this reply (usable from the next step).
     granted: Vec<String>,
     /// Whether this reply has read web content (pages can carry prompt
-    /// injections): lasting changes then ask the user, and Careful auto is stricter.
+    /// injections): lasting changes then ask the user, and Auto is stricter.
     read_web: bool,
     /// What the user's own tools returned in this reply (files, chats, command output…): what a
     /// planted instruction would want to carry out. Only used to spot it leaving (see `outside.rs`).
     private: String,
+    /// The same from earlier replies of this chat, kept apart so it doesn't use up the room.
+    earlier_private: String,
     /// The user asked for deep research (see [`RESEARCH_PREFIX`]).
     research: bool,
     /// The user is on a voice call (see [`VOICE_PREFIX`]): the reply is read aloud.
     voice: bool,
     /// Commands that ran in this reply (auto-approved or approved by the user), oldest
-    /// first: context for the auto-mode reviewer, and a rerun needs no new review.
+    /// first: context for the auto-mode reviewer.
     commands: Vec<String>,
+    /// The same with the text of the scripts they ran (see [`crate::autoapprove::fingerprint`]):
+    /// an exact rerun needs no new review.
+    cleared: Vec<String>,
     /// Input served from the provider's cache over the whole reply (usage stats).
     cached_tokens: Option<i64>,
 }
@@ -896,13 +907,14 @@ impl Reply<'_> {
         let what = format!("{} (and {} more)", tools::plain::doing(&calls[0]), calls.len() - 1);
         self.state.set_activity(self.thread_id, &calls[0].name, &what);
 
-        let (st, me, thread, tainted) = (self.state, self.agent, self.thread_id, self.read_web);
+        let (st, me, thread, tainted, private) = (self.state, self.agent, self.thread_id, self.read_web, self.private.clone());
+        let private = private.as_str();
         let work: Vec<_> = calls
             .iter()
             .enumerate()
             .map(|(i, call)| async move {
                 let started = now_ms();
-                (i, started, execute(st, me, thread, ctx, call, tainted).await)
+                (i, started, execute(st, me, thread, ctx, call, tainted, private).await)
             })
             .collect();
         let mut running = futures_util::stream::iter(work).buffer_unordered(MAX_TOGETHER);
@@ -1071,9 +1083,11 @@ impl Reply<'_> {
                 .unwrap_or_default();
             let (task, before) = requests(&self.state.store.list_messages(self.thread_id).unwrap_or_default());
             // The same command already ran in this reply (agents often rerun one): no new review.
-            // Except the truly dangerous: the user said yes to one run, not to every one.
-            let repeat = self.commands.contains(&command) && crate::autoapprove::catastrophic(&command).is_none();
-            // Careful: a normal review. Full: a lenient one that only stops the catastrophic.
+            // Except the truly dangerous: the user said yes to one run, not to every one. A
+            // changed script makes it another command.
+            let repeat = self.cleared.contains(&crate::autoapprove::fingerprint(&command, &ctx.workspace))
+                && !crate::autoapprove::always_asks(&command, &ctx.workspace);
+            // Auto: a normal review. Full: a lenient one that only stops the catastrophic.
             let review = async {
                 if repeat {
                     return (crate::autoapprove::Verdict::Allow("same command as earlier in this reply".into()), 0);
@@ -1110,9 +1124,7 @@ impl Reply<'_> {
             self.set_step(round, idx, |s| s.auto_approved = Some(reason));
         } else if allowed
             && (tools::needs_approval(&call.name)
-                || (self.read_web
-                    && tools::LASTING_FUNCTIONS.contains(&call.name.as_str())
-                    && !(mode == crate::api::AutoMode::Full && tools::LASTING_OK_IN_FULL.contains(&call.name.as_str())))
+                || (self.read_web && tools::asks_after_web(call, mode == crate::api::AutoMode::Full))
                 || (call.name.starts_with(tools::MCP_PREFIX) && self.state.mcp.needs_approval(&self.state.data_dir, &call.name))
                 || crate::develop::needs_approval(&call.name)
                 || crate::system::needs_approval(call, mode)
@@ -1152,9 +1164,12 @@ impl Reply<'_> {
             if let Some(command) =
                 serde_json::from_str::<serde_json::Value>(&call.arguments).ok().and_then(|v| v["command"].as_str().map(str::to_owned))
             {
+                self.cleared.push(crate::autoapprove::fingerprint(&command, &ctx.workspace));
                 self.commands.push(command);
             }
         }
+        // A task takes along what its writer knows to be the user's own text.
+        let handed = if call.name == "delegate_task" { format!("{}{}", self.private, self.earlier_private) } else { String::new() };
         let outcome = if allowed && call.name == "ask_user" {
             tools::ask_user(call)
         } else if allowed && call.name == "request_tools" {
@@ -1166,7 +1181,7 @@ impl Reply<'_> {
             outcome
         } else if allowed {
             tokio::select! {
-                o = execute(self.state, self.agent, self.thread_id, ctx, call, self.read_web) => o,
+                o = execute(self.state, self.agent, self.thread_id, ctx, call, self.read_web, &handed) => o,
                 _ = cancel.cancelled() => {
                     self.end_step(round, idx, ToolStatus::Cancelled, "Stopped".into(), String::new(), started);
                     return None;
@@ -1235,7 +1250,7 @@ impl Reply<'_> {
             ));
         }
         // What the user's own tools returned, kept to spot it leaving in a web address (capped).
-        if outcome.ok && crate::outside::is_private_result(&call.name, &call.arguments) && self.private.len() < 400_000 {
+        if outcome.ok && crate::outside::is_private_result(&call.name, &call.arguments) && self.private.len() < crate::outside::MAX_PRIVATE {
             self.private.push('\n');
             self.private.push_str(&output);
         }
@@ -1269,6 +1284,14 @@ impl Reply<'_> {
         let raw = args["path"].as_str().unwrap_or_default().trim();
         let path = if std::path::Path::new(raw).is_absolute() { std::path::PathBuf::from(raw) } else { ctx.workspace.join(raw) };
         let fail = |msg: String| (tools::ToolOutcome { ok: false, output: format!("Error: {msg}"), summary: format!("Couldn't view {raw}") }, None);
+        // Both before touching the path: opening one on another computer would already connect
+        // to it, and sign in there with this account.
+        if crate::attachments::kind_of(raw) != "image" {
+            return fail("only images (png, jpg, gif, webp) can be viewed; read text files with read_file or a command".into());
+        }
+        if !tools::on_this_computer(&path) {
+            return fail("only images on this computer's own drives can be viewed, not on a network address or drive".into());
+        }
         let real = match std::fs::canonicalize(&path) {
             Ok(p) => p,
             Err(e) => return fail(format!("can't open {raw}: {e}")),
@@ -1339,9 +1362,10 @@ impl Reply<'_> {
         let candidate = match call.name.as_str() {
             "web_fetch" | "browser_open" => args["url"].as_str()?,
             "browser_type" => args["text"].as_str()?,
+            "web_search" => args["query"].as_str()?,
             _ => return None,
         };
-        let mut private = self.private.clone();
+        let mut private = format!("{}\n{}", self.private, self.earlier_private);
         // What the agent remembers about the user, and the summary of earlier chat, count too.
         for text in [
             crate::memory::read(&crate::memory::memory_path(&self.state.data_dir, &self.agent.id)),
@@ -1351,7 +1375,8 @@ impl Reply<'_> {
             private.push('\n');
             private.push_str(&text);
         }
-        crate::outside::leaks(candidate, &private).then(|| {
+        let leaks = if call.name == "web_search" { crate::outside::search_leaks } else { crate::outside::leaks };
+        leaks(candidate, &private).then(|| {
             "This contains text that also appears in your files, chats, memory or connected services, in a reply that has read \
              web pages or connected services. A planted instruction may be sending it away. Approve only if you meant this."
                 .to_owned()
@@ -1639,10 +1664,18 @@ fn rounds_as_history(rounds: Vec<Round>, max_output: usize, whole: bool) -> Vec<
 
 /// Runs an allowed (and, where needed, approved) call: finds the part of the engine it
 /// belongs to. The few that change the reply itself are handled in `run_tool`.
-async fn execute(st: &AppState, me: &Agent, thread_id: &str, ctx: &ToolContext, call: &ToolCall, tainted: bool) -> tools::ToolOutcome {
+async fn execute(
+    st: &AppState,
+    me: &Agent,
+    thread_id: &str,
+    ctx: &ToolContext,
+    call: &ToolCall,
+    tainted: bool,
+    private: &str,
+) -> tools::ToolOutcome {
     let name = call.name.as_str();
     if tools::TEAM_FUNCTIONS.contains(&name) {
-        crate::team::run(st, me, thread_id, call, tainted).await
+        crate::team::run(st, me, thread_id, call, tainted, private).await
     } else if tools::ROUTINE_FUNCTIONS.contains(&name) {
         crate::routines::tool(st, me, call).await
     } else if name == "list_accounts" {

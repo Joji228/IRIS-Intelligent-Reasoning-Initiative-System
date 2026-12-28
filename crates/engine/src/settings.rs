@@ -169,7 +169,7 @@ async fn read(st: &AppState, section: &str) -> Result<String, String> {
             .map(|a| {
                 let auto = match (a["auto_approve"].as_bool(), a["auto_full"].as_bool()) {
                     (Some(true), Some(true)) => "full",
-                    (Some(true), _) => "careful",
+                    (Some(true), _) => "auto",
                     _ => "off",
                 };
                 json!({
@@ -258,9 +258,15 @@ async fn change(st: &AppState, me: &iris_core::Agent, setting: &str, value: &str
             Ok(format!("Default reasoning effort is now {}", if effort.is_empty() { "auto" } else { effort }))
         }
         "default_auto" => {
+            // The apps call it Auto; the API keeps its older name.
             let mode = value.to_ascii_lowercase();
+            let mode = if mode == "auto" { "careful".to_owned() } else { mode };
             api(st, "PUT", "/settings/auto", Some(json!({ "mode": mode }))).await?;
-            Ok(format!("New agents now start with auto mode {mode}"))
+            Ok(match mode.as_str() {
+                "off" => "New agents now ask before every command".into(),
+                "full" => "New agents now start in Full auto".into(),
+                _ => "New agents now start in Auto".to_owned(),
+            })
         }
         "daily_token_limit" | "weekly_token_limit" => {
             let mut limits = api(st, "GET", "/settings/limits", None).await?;
@@ -306,9 +312,9 @@ async fn change(st: &AppState, me: &iris_core::Agent, setting: &str, value: &str
                 }
                 "agent_auto" => match value.to_ascii_lowercase().as_str() {
                     "off" => json!({ "auto_approve": false, "auto_full": false }),
-                    "careful" => json!({ "auto_approve": true, "auto_full": false }),
+                    "careful" | "auto" => json!({ "auto_approve": true, "auto_full": false }),
                     "full" => json!({ "auto_approve": true, "auto_full": true }),
-                    _ => return Err("value must be off, careful or full".into()),
+                    _ => return Err("value must be off, auto or full".into()),
                 },
                 "agent_add_tool" | "agent_remove_tool" => {
                     let mut tools: Vec<String> = serde_json::from_value(target["tools"].clone()).unwrap_or_default();
@@ -353,6 +359,7 @@ mod tests {
             ("agent_instructions", "Be brief."),
             ("agent_auto", "full"),
             ("default_auto", "full"),
+            ("agent_auto", "auto"),
             ("agent_auto", "careful"),
             ("default_auto", "careful"),
             ("daily_token_limit", "0"),

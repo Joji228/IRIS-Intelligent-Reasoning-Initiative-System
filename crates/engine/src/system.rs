@@ -2,13 +2,15 @@
 //! Update, restart and shutdown, as typed functions instead of free-form
 //! PowerShell. Changes that need admin rights go through the optional
 //! "IRIS Helper" task (scripts/remote/iris-helper.ps1), an elevated helper
-//! that only performs these named actions; without it, winget runs as the
-//! user, which covers per-user apps.
+//! that only performs these named actions, and only for requests the engine
+//! signed; without it, winget runs as the user, which covers per-user apps.
 
 use std::{path::PathBuf, time::Duration};
 
+use hkdf::hmac::{Hmac, Mac};
 use iris_providers::ToolCall;
 use serde_json::{Value, json};
+use sha2::Sha256;
 
 use crate::{
     api::AutoMode,
@@ -17,6 +19,8 @@ use crate::{
 
 const HELPER_TASK: &str = "IRIS Helper";
 const HELPER_QUEUE: &str = r"C:\ProgramData\IRIS\helper\queue";
+/// Where the helper answers; only admins can write there.
+const HELPER_RESULTS: &str = r"C:\ProgramData\IRIS\helper\results";
 /// Updates can take a while.
 const HELPER_TIMEOUT: Duration = Duration::from_secs(40 * 60);
 const MAX_OUTPUT: usize = 8_000;
@@ -200,13 +204,35 @@ async fn elevated_or_user(request: Value, summary: &str, user_command: impl FnOn
     )
 }
 
+/// The key setup-host.ps1 made for signing requests to the helper. `None` where the helper
+/// is older than signed requests (the app updated itself, the helper didn't).
+fn helper_key() -> Option<Vec<u8>> {
+    let key = std::fs::read(crate::config::data_dir().join("secrets").join("helper.key")).ok()?;
+    (key.len() >= 32).then_some(key)
+}
+
+/// A request the helper accepts: any program of the user's can write to the queue, so the
+/// signature is what shows the engine sent it, after the user's OK. It covers the id (the
+/// file's name), the time and the job's exact text.
+fn signed(key: &[u8], id: &str, at: i64, job: &str) -> Value {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
+    mac.update(format!("{id}\n{at}\n{job}").as_bytes());
+    json!({ "at": at, "job": job, "sig": hex::encode(mac.finalize().into_bytes()) })
+}
+
 /// Hands a request to the elevated helper and waits for its answer.
 async fn helper(request: Value, summary: &str) -> ToolOutcome {
     let id = iris_core::new_id();
-    let queue = PathBuf::from(HELPER_QUEUE);
-    let req = queue.join(format!("{id}.req.json"));
-    let res = queue.join(format!("{id}.res.json"));
-    if let Err(e) = std::fs::write(&req, request.to_string()) {
+    let req = PathBuf::from(HELPER_QUEUE).join(format!("{id}.req.json"));
+    let (body, answers) = match helper_key() {
+        Some(key) => (signed(&key, &id, iris_core::now_ms(), &request.to_string()), HELPER_RESULTS),
+        None => (request, HELPER_QUEUE),
+    };
+    let res = PathBuf::from(answers).join(format!("{id}.res.json"));
+    // Under another name first, so the helper never sees half a request.
+    let part = req.with_extension("part");
+    if let Err(e) = std::fs::write(&part, body.to_string()).and_then(|()| std::fs::rename(&part, &req)) {
+        let _ = std::fs::remove_file(&part);
         return err(summary, format!("couldn't reach the helper: {e}"));
     }
     let started = tokio::process::Command::new("schtasks").args(["/run", "/tn", HELPER_TASK]).output().await;
@@ -218,9 +244,12 @@ async fn helper(request: Value, summary: &str) -> ToolOutcome {
     while std::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_secs(2)).await;
         if let Ok(text) = std::fs::read_to_string(&res) {
-            let _ = std::fs::remove_file(&res);
             let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or(Value::Null);
-            let output = truncate(v["output"].as_str().unwrap_or(&text), MAX_OUTPUT);
+            // Still working on it, or in the middle of writing the answer.
+            let Some(output) = v["output"].as_str() else { continue };
+            let output = truncate(output, MAX_OUTPUT);
+            // (The new helper clears its own results; this is for the old one.)
+            let _ = std::fs::remove_file(&res);
             return if v["ok"].as_bool().unwrap_or(false) { ok(summary, output) } else { err(summary, output) };
         }
     }
@@ -230,6 +259,16 @@ async fn helper(request: Value, summary: &str) -> ToolOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same bytes the helper computes (checked there against the same example).
+    #[test]
+    fn requests_are_signed() {
+        let v = signed(&[7u8; 32], "0190a8a0-0000-7000-8000-000000000001", 1_700_000_000_000, r#"{"action":"x"}"#);
+        assert_eq!(v["job"], r#"{"action":"x"}"#);
+        assert_eq!(v["sig"], "7e94e7630737cbc7f434d0aad055441379c7b0e09abc451d2c9f83b19f0c3adc");
+        let other = signed(&[7u8; 32], "0190a8a0-0000-7000-8000-000000000001", 1_700_000_000_000, r#"{"action":"y"}"#);
+        assert_ne!(v["sig"], other["sig"], "changing the job breaks the signature");
+    }
 
     #[test]
     fn ids_and_approvals() {

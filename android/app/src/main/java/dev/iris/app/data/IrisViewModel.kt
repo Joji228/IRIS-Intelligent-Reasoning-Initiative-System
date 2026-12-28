@@ -786,7 +786,14 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Approves this step, and from now on only the ones that could do damage ask. */
+    /**
+     * Whether every command of this agent asks: neither it nor the agent that created it, whose
+     * setting counts for it too, runs any by itself.
+     */
+    fun asksEveryTime(agent: Agent) =
+        !agent.autoApprove && agent.createdBy.takeIf { it.isNotEmpty() }?.let(::agent)?.autoApprove != true
+
+    /** Approves this step and switches the agent to Auto: from now on it asks only when it matters. */
     fun allowSafe(a: PendingApproval) {
         decide(a.id, true)
         val agent = agent(a.agentId) ?: return
@@ -795,7 +802,7 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
         setAuto(target.id, "careful")
     }
 
-    /** Which commands an agent runs without asking: "off", "careful" or "full". */
+    /** Which commands an agent runs without asking: "off", "careful" (shown as Auto) or "full". */
     fun setAuto(agentId: String, mode: String) = patchAgent(
         agentId, buildJsonObject { put("auto_approve", mode != "off"); put("auto_full", mode == "full") },
     )

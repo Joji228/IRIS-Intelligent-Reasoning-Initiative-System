@@ -46,7 +46,7 @@
   // ---- running without asking: the stronger of the agent's own mode and its creator's applies
   const modes: { id: AutoMode; short: string; label: string; hint: string }[] = [
     { id: 'off', short: 'Ask', label: 'Asks first', hint: 'Every command waits for your approval.' },
-    { id: 'careful', short: 'Careful', label: 'Careful auto', hint: 'Safe steps run by themselves; anything that could do damage asks you.' },
+    { id: 'careful', short: 'Auto', label: 'Auto', hint: "Ordinary work runs by itself. It asks only for what can't be undone, your secrets, security, money, or anything off-task." },
     { id: 'full', short: 'Full auto', label: 'Full auto', hint: 'Runs without interruptions. Only dangerous things ask you: wiping data, shutting down, security, secrets, money.' },
   ];
   const rank = (m: AutoMode) => modes.findIndex((x) => x.id === m);
@@ -83,7 +83,7 @@
     class="flex h-9 items-center gap-2 rounded-full pr-3 pl-2 max-sm:px-2 text-[12.5px] whitespace-nowrap transition hover:bg-hover hover:text-text {open ? 'bg-hover text-text' : 'text-muted'}"
     onclick={toggle}
     disabled={app.conn !== 'online'}
-    use:tip={open ? '' : `Thinking ${reasoningLabel(effort)} · ${effective.label} · chat ${Math.round(pct)}% full`}
+    use:tip={open ? '' : `Thinking: ${reasoningLabel(effort)} · Commands: ${effective.label} · chat ${Math.round(pct)}% full`}
     data-tip-side="bottom"
     aria-label="Chat settings"
     aria-expanded={open}
@@ -103,7 +103,7 @@
         class="transition-[stroke-dashoffset] duration-500"
       />
     </svg>
-    <span class="max-sm:hidden">{reasoningLabel(effort)}<span class="mx-1.5 text-faint">·</span>{effective.label}</span>
+    <span class="max-sm:hidden">{effort ? reasoningLabel(effort) : 'Auto thinking'}<span class="mx-1.5 text-faint">·</span>{effective.label}</span>
   </button>
 
   {#if open}

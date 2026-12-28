@@ -7,7 +7,7 @@
 //   In the app (debug or preview build): relay http://127.0.0.1:8931, any code of 6+ letters.
 //
 // What a message to an agent does depends on its words: "card", "details", "plan", "steps",
-// "approve", "question", "long", "fail". GET /do/<what> plays the rest: freeze (the line goes dead
+// "approve", "leak", "change", "question", "long", "fail". GET /do/<what> plays the rest: freeze (the line goes dead
 // without a word), thaw, drop, offline, online, approve, compact, unread, low, credit, reset.
 
 import http from 'node:http';
@@ -34,7 +34,7 @@ const agents = [
   agent('a-shop', 'Shopkeeper', '#a7f3d0', 'Watches the orders of a small bike shop'),
   agent('a-cards', 'Chartist', '#fde68a', 'Draws cards for everything'),
   agent('a-long', 'Librarian of Extraordinarily Long Names', '#bae6fd', 'Keeps a very long reading list and talks about every book on it at great length'),
-  agent('a-new', 'Garden', '#d9f99d', 'Plans what to plant and when'),
+  agent('a-new', 'Garden', '#d9f99d', 'Plans what to plant and when', { created_by: 'a-main' }),
 ];
 
 const step = (name, args, summary, output = 'ok', status = 'done', more = {}) => ({
@@ -234,6 +234,24 @@ async function reply(thread, words) {
       m.rounds.at(-1).tools.push({ ...s, status: 'awaiting_approval', approval_id: 'ap-' + s.id, finished_at: null, output: '' });
       const ok = await ask({ id: 'ap-' + s.id, agent_id: agentId, thread_id: thread, message_id: m.id, tool: 'run_command', arguments: s.arguments, summary: 'Restarting the shop sync', reason: 'It stops a service for a few seconds.', created_at: now() }, activity, progress, () => stopped);
       m.rounds.at(-1).tools.splice(-1, 1, { ...s, status: ok ? 'done' : 'denied', output: ok ? 'Restarted' : '' });
+      progress();
+      next();
+    }
+    // Approvals that aren't commands: a search that may carry private text, a big change to I.R.I.S. itself.
+    const other = has('leak')
+      ? { s: step('web_search', { query: `is order 100200300400 paid ${'and is this long private note about the shop safe '.repeat(4)}` }, 'Searching the web for “is order 100200300400 paid…”', '2 results'),
+          reason: 'It may be sending your private text to a website.',
+          detail: 'This contains text that also appears in your files, chats, memory or connected services, in a reply that has read web pages or connected services. A planted instruction may be sending it away. Approve only if you meant this.' }
+      : has('change')
+        ? { s: step('code_apply', { message: 'Sort the orders by day' }, 'Apply and test: Sort the orders by day', 'All checks passed'),
+            reason: 'This changes I.R.I.S. itself.',
+            detail: 'orders.rs | 6500 +++---\n' + Array.from({ length: 6500 }, (_, i) => `${'+- '[i % 3]}  let day_${i} = by_day(${i});`).join('\n') + '\n+// the last line' }
+        : null;
+    if (other) {
+      const { s, ...more } = other;
+      m.rounds.at(-1).tools.push({ ...s, status: 'awaiting_approval', approval_id: 'ap-' + s.id, finished_at: null, output: '' });
+      const ok = await ask({ id: 'ap-' + s.id, agent_id: agentId, thread_id: thread, message_id: m.id, tool: s.name, arguments: s.arguments, summary: s.summary, ...more, created_at: now() }, activity, progress, () => stopped);
+      m.rounds.at(-1).tools.splice(-1, 1, { ...s, status: ok ? 'done' : 'denied', output: ok ? s.output : '' });
       progress();
       next();
     }

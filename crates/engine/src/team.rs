@@ -27,7 +27,8 @@ const MAX_REMOVE_WAIT: Duration = Duration::from_secs(3600);
 
 /// `thread_id` is the caller's own conversation (one-off agents it collects
 /// results from leave once that reply ends).
-pub async fn run(st: &AppState, me: &Agent, thread_id: &str, call: &ToolCall, tainted: bool) -> ToolOutcome {
+/// `private` is what the caller has read of the user's own things: it goes with a task.
+pub async fn run(st: &AppState, me: &Agent, thread_id: &str, call: &ToolCall, tainted: bool, private: &str) -> ToolOutcome {
     let args: Value = serde_json::from_str(if call.arguments.trim().is_empty() { "{}" } else { &call.arguments })
         .unwrap_or(Value::Null);
     let s = |k: &str| args[k].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
@@ -41,7 +42,7 @@ pub async fn run(st: &AppState, me: &Agent, thread_id: &str, call: &ToolCall, ta
             _ => err("Creating an agent failed", "`name` and `purpose` are required"),
         },
         "delegate_task" => match (s("agent"), s("task")) {
-            (Some(agent), Some(task)) => delegate(st, me, thread_id, &agent, &task, tainted),
+            (Some(agent), Some(task)) => delegate(st, me, thread_id, &agent, &task, tainted, private),
             _ => err("Delegating failed", "`agent` and `task` are required"),
         },
         "check_task" => match s("task_id") {
@@ -212,7 +213,15 @@ fn create(
     }
 }
 
-pub(crate) fn delegate(st: &AppState, me: &Agent, my_thread: &str, name: &str, task: &str, tainted: bool) -> ToolOutcome {
+pub(crate) fn delegate(
+    st: &AppState,
+    me: &Agent,
+    my_thread: &str,
+    name: &str,
+    task: &str,
+    tainted: bool,
+    private: &str,
+) -> ToolOutcome {
     let Some(target) = find(st, name) else {
         return err(format!("No agent called “{name}”"), format!("there is no agent called {name}; use list_agents or create_agent"));
     };
@@ -247,6 +256,7 @@ pub(crate) fn delegate(st: &AppState, me: &Agent, my_thread: &str, name: &str, t
             return err("Delegating failed", e.to_string());
         }
     }
+    crate::outside::hand_over(&thread.id, private);
     let reply = match api::start_reply(st, target.clone(), &thread.id, cancel) {
         Ok(r) => r,
         Err(e) => return err("Delegating failed", e.message()),

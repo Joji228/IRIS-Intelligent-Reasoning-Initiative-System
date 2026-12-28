@@ -27,6 +27,10 @@
   const agent = $derived(card ? app.agent(card.agent_id) : undefined);
   const purpose = $derived(card ? purposeOf(card.arguments) : '');
   const text = $derived(card ? askedFor(card.arguments) : '');
+  // For I.R.I.S.'s own code the detail is the change itself; for any other step it's a warning
+  // about it, which must never take the place of what would be sent.
+  const change = $derived(card?.tool.startsWith('code_') ? card.detail : null);
+  const warning = $derived(change ? null : card?.detail);
 
   // It may slide in right where the user is about to click: the buttons wake up a moment later.
   let ready = $state(false);
@@ -104,16 +108,17 @@
             </div>
 
             <!-- In full: nobody should approve a cut-off command -->
-            {#if card.detail}
-              <div class="mt-3"><DiffText text={card.detail} maxHeight="14rem" /></div>
+            {#if warning}<div class="selectable mt-3 text-[13px] leading-snug break-words text-muted">{warning}</div>{/if}
+            {#if change}
+              <div class="mt-3"><DiffText text={change} maxHeight="14rem" /></div>
             {:else if text}
               <pre class="selectable mt-3 max-h-28 overflow-auto rounded-xl bg-code px-3 py-2 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-muted scroll-thin">{text}</pre>
             {/if}
 
             <div class="mt-3 flex items-center gap-2">
               {#if agent && card.tool === 'run_command' && !app.autoFor(agent)}
-                <button class="-ml-1 flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12.5px] text-faint transition hover:bg-hover hover:text-text" onclick={allowSafe} use:tip={'Approve this one, and from now on ask only about commands that could do damage'}>
-                  <ShieldCheck size={14} class="shrink-0" /> <span class="truncate"><span class="max-sm:hidden">Always allow</span><span class="sm:hidden">Allow</span> safe ones</span>
+                <button class="-ml-1 flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12.5px] text-faint transition hover:bg-hover hover:text-text" onclick={allowSafe} use:tip={'Approve this one, and from now on it asks only when something needs you'}>
+                  <ShieldCheck size={14} class="shrink-0" /> <span class="truncate">Switch to Auto</span>
                 </button>
               {/if}
               <span class="flex-1"></span>

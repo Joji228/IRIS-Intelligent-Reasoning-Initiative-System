@@ -110,9 +110,13 @@ private fun chatSheet(vm: IrisViewModel, overlays: Overlays, agent: Agent) = ove
                 Segmented(MODES.map { it.first to it.second.first }, own, fill = true) { if (it != own) vm.setAuto(a.id, it) }
                 val creator = a.createdBy.takeIf { it.isNotEmpty() }?.let(vm::agent)
                 val rank = { m: String -> MODES.indexOfFirst { it.first == m } }
-                val more = creator?.takeIf { rank(autoMode(it)) > rank(own) }
-                    ?.let { " ${it.name}'s setting (${MODES[rank(autoMode(it))].second.first}) applies here too, since it created this agent." }.orEmpty()
-                Txt(MODES[rank(own)].second.second + more, 13.sp, C.faint, lineHeight = 18.sp, modifier = Modifier.padding(top = 10.dp))
+                // An agent follows its creator's setting where that one is stronger.
+                val stronger = creator?.takeIf { rank(autoMode(it)) > rank(own) }
+                val (label, hint) = MODES[rank(autoMode(stronger ?: a))].second
+                Txt(
+                    if (stronger == null) hint else "${stronger.name} created this agent, so its setting counts here: $label. $hint",
+                    13.sp, C.faint, lineHeight = 18.sp, modifier = Modifier.padding(top = 10.dp),
+                )
             }
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 val (used, at) = chatLength(vm, a)
@@ -167,7 +171,7 @@ private fun ModelRow(vm: IrisViewModel, overlays: Overlays, a: Agent, run: (susp
 
 private val MODES = listOf(
     "off" to ("Ask" to "Every command waits for your approval."),
-    "careful" to ("Careful" to "Safe steps run by themselves; anything that could do damage asks you."),
+    "careful" to ("Auto" to "Ordinary work runs by itself. It asks only for what can't be undone, your secrets, security, money, or anything off-task."),
     "full" to ("Full auto" to "Runs without interruptions. Only dangerous things ask you: wiping data, shutting down, security, secrets, money."),
 )
 

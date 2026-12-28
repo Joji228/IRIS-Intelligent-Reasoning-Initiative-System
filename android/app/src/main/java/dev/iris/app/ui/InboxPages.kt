@@ -200,7 +200,7 @@ fun NotificationsPage(vm: IrisViewModel, back: () -> Unit) {
                     Divider()
                     SwitchRow("Questions", "An agent is asking you something.", p.questions, { put(p.copy(questions = it)) })
                     Divider()
-                    SwitchRow("Approvals", "A command waits for your OK.", p.approvals, { put(p.copy(approvals = it)) })
+                    SwitchRow("Approvals", "A step waits for your OK.", p.approvals, { put(p.copy(approvals = it)) })
                     Divider()
                     SwitchRow("Problems", "A reply or routine failed.", p.problems, { put(p.copy(problems = it)) })
                 }

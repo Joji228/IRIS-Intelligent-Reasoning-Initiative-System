@@ -66,6 +66,28 @@ fun askedFor(arguments: String): String = runCatching {
         ?: v.entries.joinToString("\n") { (k, x) -> "${k.replace('_', ' ')}: ${if (x is JsonPrimitive && x.isString) x.content else x.toString()}" }
 }.getOrDefault(arguments)
 
+/**
+ * What an approval's card shows: a remark to read first, and what the step would do, in full.
+ * The engine's [PendingApproval.detail] is the whole change for steps on I.R.I.S.'s own code; for
+ * any other step it is a warning about it (private text that may be leaving), so what would be
+ * sent has to stay in view.
+ */
+data class ToReview(val remark: String, val body: String, val isChange: Boolean)
+
+fun toReview(a: PendingApproval): ToReview {
+    val detail = a.detail.orEmpty().trim()
+    val change = detail.isNotEmpty() && a.tool.startsWith("code_")
+    return if (change) ToReview("", detail, true) else ToReview(detail, askedFor(a.arguments), false)
+}
+
+/**
+ * [text] in pieces a list can show one by one: its lines, and very long lines cut in parts.
+ * Nothing is left out. A change can have 200,000 characters: laid out as one text it freezes
+ * the app for seconds.
+ */
+fun reviewLines(text: String, longest: Int = 1000): List<String> =
+    text.split('\n').flatMap { if (it.length <= longest) listOf(it) else it.chunked(longest) }
+
 /** A step in plain words. A command goes by what it is for; its text is only shown when opened. */
 fun stepTitle(step: ToolStep): String {
     if (step.name != "run_command") return step.summary.ifEmpty { "Working…" }.removeSuffix(" · auto-approved")

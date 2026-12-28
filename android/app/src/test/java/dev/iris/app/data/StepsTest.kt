@@ -25,6 +25,21 @@ class StepsTest {
         assertEquals("not json", askedFor("not json"))
     }
 
+    @Test fun aWarningNeverHidesWhatWouldBeSent() {
+        val search = PendingApproval("1", "a", "t", tool = "web_search", arguments = """{"query":"who is alice"}""", detail = "Your private text may be leaving.")
+        assertEquals(ToReview("Your private text may be leaving.", "query: who is alice", false), toReview(search))
+        assertEquals(ToReview("", "rm x", false), toReview(PendingApproval("1", "a", "t", tool = "run_command", arguments = """{"command":"rm x"}""")))
+        val change = PendingApproval("1", "a", "t", tool = "code_apply", arguments = """{"message":"Fix"}""", detail = "+new\n-old")
+        assertEquals(ToReview("", "+new\n-old", true), toReview(change))
+    }
+
+    @Test fun aLongChangeIsShownWhole() {
+        val text = "+a\n\n" + "x".repeat(2500) + "\n-b"
+        val lines = reviewLines(text)
+        assertEquals(listOf(2, 0, 1000, 1000, 500, 2), lines.map { it.length })
+        assertEquals(text.replace("\n", ""), lines.joinToString(""))
+    }
+
     @Test fun thePlanIsTheLastOneWritten() {
         fun plan(steps: String, status: String = "done") = ToolStep("p", "update_plan", """{"steps":[$steps]}""", status)
         val rounds = listOf(

@@ -7,8 +7,13 @@
 //! told when outside content was read, so it watches for steered commands; and an address
 //! or form text that carries the user's own private text out asks first.
 
-use iris_core::Message;
-use iris_core::ToolStatus;
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+};
+
+use iris_core::{Message, MessageRole, ToolStatus};
+use regex::Regex;
 
 use crate::tools;
 
@@ -53,9 +58,10 @@ pub fn taints(name: &str, ok: bool, output: &str) -> bool {
         || (name == "about_iris" && output.contains(crate::guide::RELEASES_HEADING)))
 }
 
-/// Whether a finished reply read outside content (a successful web or connected-service step).
+/// Whether a finished reply read outside content (a successful web or connected-service step,
+/// or the result of an agent that had).
 pub fn reply_read_outside(m: &Message) -> bool {
-    m.rounds.iter().flat_map(|r| &r.tools).any(|t| t.status == ToolStatus::Done && is_outside_tool(&t.name))
+    m.rounds.iter().flat_map(|r| &r.tools).any(|t| taints(&t.name, t.status == ToolStatus::Done, &t.output))
 }
 
 
@@ -66,20 +72,75 @@ pub fn is_private_tool(name: &str) -> bool {
         || name.starts_with(tools::MCP_PREFIX)
 }
 
+/// A program that fetches from the web, and one that reads a file here.
+static FETCHES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(curl(\.exe)?|wget|iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring|downloadfile|start-bitstransfer)\b").expect("valid")
+});
+static READS_FILES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(get-content|gc|cat|type|more|select-string|sls|findstr|import-csv|readalltext|readalllines|readallbytes|get-clipboard)\b").expect("valid")
+});
+
 /// Whether this call's result counts as the user's own text for the leak check. A command
-/// that fetched web pages (curl, Invoke-WebRequest…) returns the site's text, not the user's:
-/// counting it would make following that site's own links look like a leak.
+/// that only fetched web pages (curl, Invoke-WebRequest…) returns the site's text, not the
+/// user's: counting it would make following that site's own links look like a leak. One that
+/// reads files too, or just mentions an address, still counts.
 pub fn is_private_result(name: &str, arguments: &str) -> bool {
     if name == "run_command" {
         let command = serde_json::from_str::<serde_json::Value>(arguments)
             .ok()
             .and_then(|v| v["command"].as_str().map(str::to_ascii_lowercase))
             .unwrap_or_default();
-        if command.contains("http://") || command.contains("https://") {
+        let has_url = command.contains("http://") || command.contains("https://");
+        if has_url && FETCHES.is_match(&command) && !READS_FILES.is_match(&command) {
             return false;
         }
     }
     is_private_tool(name)
+}
+
+/// The most private text kept for one reply, in bytes.
+pub const MAX_PRIVATE: usize = 400_000;
+/// How many earlier replies of the chat still count.
+const EARLIER_REPLIES: usize = 10;
+
+/// What the user's own tools returned in the last replies before `current`: it is still in
+/// the conversation, so a page read now could ask for it.
+pub fn earlier_private(messages: &[Message], current: &str) -> String {
+    let before: Vec<&Message> = messages.iter().take_while(|m| m.id != current).collect();
+    let mut text = String::new();
+    for t in before
+        .iter()
+        .rev()
+        .filter(|m| m.role == MessageRole::Assistant)
+        .take(EARLIER_REPLIES)
+        .flat_map(|m| m.rounds.iter().flat_map(|r| &r.tools))
+        .filter(|t| t.status == ToolStatus::Done && is_private_result(&t.name, &t.arguments))
+    {
+        if text.len() >= MAX_PRIVATE {
+            break;
+        }
+        text.push('\n');
+        text.push_str(&t.output);
+    }
+    text
+}
+
+/// Private text an agent had read when it handed over a task, by the chat the task went to:
+/// the task may quote it, and the agent doing it has to know that it is the user's.
+static HANDED: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+
+pub fn hand_over(thread_id: &str, private: &str) {
+    let mut handed = HANDED.lock().unwrap();
+    if private.trim().is_empty() {
+        handed.remove(thread_id);
+    } else {
+        handed.insert(thread_id.to_owned(), private.to_owned());
+    }
+}
+
+/// What came with the task this chat was just given.
+pub fn take_handed(thread_id: &str) -> String {
+    HANDED.lock().unwrap().remove(thread_id).unwrap_or_default()
 }
 
 /// How long a stretch of copied text counts as "the same text".
@@ -138,11 +199,33 @@ pub fn leaks(candidate: &str, private: &str) -> bool {
 }
 
 fn contains_window(text: &str, private: &str) -> bool {
+    contains_stretch(text, private, WINDOW)
+}
+
+fn contains_stretch(text: &str, private: &str, window: usize) -> bool {
     let chars: Vec<char> = text.chars().collect();
-    if chars.len() < WINDOW {
+    if chars.len() < window {
         return false;
     }
-    (0..=chars.len() - WINDOW).step_by(3).any(|i| private.contains(&chars[i..i + WINDOW].iter().collect::<String>()))
+    (0..=chars.len() - window).step_by(3).any(|i| private.contains(&chars[i..i + window].iter().collect::<String>()))
+}
+
+/// A long copied passage, for a search: people search for an error message or a title they
+/// have in a file, so the ordinary length would ask all the time.
+const SEARCH_WINDOW: usize = 90;
+
+/// Whether a web search would carry private text out: something that looks like a key, an
+/// email address or a long number from it, or a long passage.
+pub fn search_leaks(query: &str, private: &str) -> bool {
+    let (query, private) = (normalize(query), normalize(private));
+    let telling = |word: &str| {
+        let digits = word.chars().filter(char::is_ascii_digit).count();
+        let letters = word.chars().filter(|c| c.is_alphabetic()).count();
+        let email = word.split_once('@').is_some_and(|(name, host)| !name.is_empty() && host.contains('.'));
+        email || (letters >= 4 && digits >= 3 && word.chars().count() >= 16) || (digits >= 9 && letters == 0)
+    };
+    let words = query.split(' ').map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()));
+    words.filter(|w| telling(w)).any(|w| private.contains(w)) || contains_stretch(&query, &private, SEARCH_WINDOW)
 }
 
 #[cfg(test)]
@@ -172,6 +255,10 @@ mod tests {
     fn web_fetching_commands_are_not_private() {
         assert!(!is_private_result("run_command", r#"{"command":"curl.exe -s https://example.com/"}"#));
         assert!(is_private_result("run_command", r#"{"command":"Get-Content notes.txt"}"#));
+        // An address in the command doesn't make a file's text the site's.
+        assert!(is_private_result("run_command", r##"{"command":"Get-Content notes.txt # https://example.com"}"##));
+        assert!(is_private_result("run_command", r#"{"command":"curl.exe https://example.com/; Get-Content notes.txt"}"#));
+        assert!(is_private_result("run_command", r#"{"command":"python tool.py --url https://example.com"}"#));
         assert!(is_private_result("read_file", r#"{"path":"https://x"}"#));
     }
 
@@ -191,6 +278,50 @@ mod tests {
         assert!(!leaks("https://evil.example/c?d=nothing-private-in-here-at-all-really", private));
         // Short private text can't match anything.
         assert!(!leaks("https://evil.example/c?d=abc", "abc"));
+    }
+
+    #[test]
+    fn searches_ask_only_for_what_is_telling() {
+        let private = "error[E0433]: failed to resolve: use of undeclared crate or module `tokio_util`\n\
+                       Contact: alice.johnson@example.com, card 4000 1234, account 123456789012\n\
+                       token = abcd1234efgh5678ijkl";
+        assert!(search_leaks("who is alice.johnson@example.com", private));
+        assert!(search_leaks("what is abcd1234efgh5678ijkl", private));
+        assert!(search_leaks("lookup 123456789012", private));
+        // Searching for an error from a command is everyday work.
+        assert!(!search_leaks("failed to resolve: use of undeclared crate or module `tokio_util`", private));
+        assert!(!search_leaks("weather in Athens 2026-12-28", private));
+        assert!(!search_leaks("someone.else@example.com", private), "not from the user's text");
+        let long = "The quarterly plan is to close the second shop in March and tell the staff in person before the letter goes out.";
+        assert!(search_leaks(long, long));
+    }
+
+    #[test]
+    fn earlier_and_handed_over_text_counts() {
+        let message = |id: &str, role: &str, tool: &str, output: &str| -> Message {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "thread_id": "t", "role": role, "content": "", "reasoning": "", "status": "complete", "error": null, "model": null,
+                "prompt_tokens": null, "completion_tokens": null, "context_tokens": null, "created_at": 0,
+                "rounds": [{ "content": "", "reasoning": "", "tools": [{
+                    "id": "c", "name": tool, "arguments": "{}", "status": "done", "summary": "", "output": output, "started_at": 0
+                }] }]
+            }))
+            .unwrap()
+        };
+        let chat = [
+            message("a1", "assistant", "read_file", "the user's notes"),
+            message("a2", "assistant", "web_fetch", "a web page"),
+            message("a3", "assistant", "read_file", "this reply"),
+        ];
+        let text = earlier_private(&chat, "a3");
+        assert!(text.contains("the user's notes") && !text.contains("a web page") && !text.contains("this reply"));
+
+        hand_over("chat-x", "private words");
+        assert_eq!(take_handed("chat-x"), "private words");
+        assert_eq!(take_handed("chat-x"), "", "it goes with one task");
+        // Collecting a result that came from outside counts for the next reply too.
+        assert!(reply_read_outside(&message("a4", "assistant", "check_task", RESULT_NOTE)));
+        assert!(!reply_read_outside(&message("a5", "assistant", "check_task", "Result")));
     }
 
     #[test]

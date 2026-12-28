@@ -220,7 +220,41 @@ pub const LASTING_FUNCTIONS: &[&str] =
     &["change_setting", "switch_model", "create_routine", "delete_routine", "request_tools", "save_skill", "memory"];
 /// Of those, the ones Full auto lets through even after web content was read
 /// (the user asked for few interruptions; settings, routines and skills still ask).
-pub const LASTING_OK_IN_FULL: &[&str] = &["switch_model", "request_tools", "memory"];
+/// Not `request_tools`: it is how an agent gets the shell, for good, and the model that grants
+/// it only sees the reason the agent wrote.
+pub const LASTING_OK_IN_FULL: &[&str] = &["switch_model", "memory"];
+
+/// Whether a path is on one of this computer's own drives: not a network address
+/// (`\\server\share`, `//server/share`), a device path or a drive letter mapped to one.
+/// Only looks at the path's words and the drive's kind; nothing is opened.
+pub fn on_this_computer(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+        const DRIVE_REMOTE: u32 = 4;
+        let Some(Component::Prefix(p)) = path.components().next() else { return false };
+        let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = p.kind() else { return false };
+        let root: Vec<u16> = format!("{}:\\", char::from(letter)).encode_utf16().chain([0]).collect();
+        // SAFETY: `root` is a NUL-terminated string that outlives the call.
+        unsafe { GetDriveTypeW(root.as_ptr()) != DRIVE_REMOTE }
+    }
+    #[cfg(not(windows))]
+    {
+        path.is_absolute()
+    }
+}
+
+/// Whether this call's effect outlasts the reply, so it asks after web content was read.
+pub fn asks_after_web(call: &ToolCall, full_auto: bool) -> bool {
+    let name = call.name.as_str();
+    match name {
+        // A helper for one task is gone afterwards; one that stays keeps its instructions.
+        "keep_agent" => true,
+        "create_agent" => serde_json::from_str::<Value>(&call.arguments).is_ok_and(|a| a["keep"].as_bool() == Some(true)),
+        _ => LASTING_FUNCTIONS.contains(&name) && !(full_auto && LASTING_OK_IN_FULL.contains(&name)),
+    }
+}
 
 /// Which toolset a callable function belongs to.
 pub fn toolset_of(function: &str) -> Option<&'static str> {
@@ -692,7 +726,7 @@ pub fn specs_for(enabled: &[String]) -> Vec<ToolSpec> {
              fallback: use switch_model. Values: style = balanced|concise|analyst|witty|teacher|professional; \
              style_custom = free text; reasoning_default and agent_reasoning = off|low|medium|high|max|auto \
              (agent: default); *_token_limit = number, 0 = none; search_provider = auto|duckduckgo|tavily|deepseek; \
-             remote_access = on|off; agent_auto and default_auto (new agents) = off|careful|full; agent_add_tool / agent_remove_tool = a \
+             remote_access = on|off; agent_auto and default_auto (new agents) = off|auto|full; agent_add_tool / agent_remove_tool = a \
              toolset id (web_search, web_fetch, get_time, files, shell, team, routines, browser, system, models, \
              settings); revoke_device = device name; remove_provider = provider id. `agent` = the agent's name \
              (default: you). API keys and passwords can't be set here: the user does that in Settings.",
@@ -976,6 +1010,34 @@ mod tests {
     fn saving_to_memory_asks_after_reading_the_web() {
         assert!(LASTING_FUNCTIONS.contains(&"memory"), "memory is put into later prompts, so injected text must not slip in");
         assert!(LASTING_FUNCTIONS.contains(&"save_skill") && LASTING_FUNCTIONS.contains(&"change_setting"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pictures_only_from_this_computer() {
+        let ok = |p: &str| on_this_computer(std::path::Path::new(p));
+        assert!(ok(r"C:\pics\a.png") && ok(r"\\?\C:\a.png") && ok("C:/a.png"));
+        for p in [r"\\host\share\a.png", "//host/share/a.png", r"\/host\share\a.png", r"\\?\UNC\host\share\a.png", r"\\.\pipe\a.png", "a.png"] {
+            assert!(!ok(p), "{p}");
+        }
+        // As view_image builds it: joining a network address to the workspace gives the address.
+        assert!(!on_this_computer(&std::path::Path::new(r"C:\ws").join(r"\\host\share\a.png")));
+        assert!(!on_this_computer(&std::path::Path::new(r"C:\ws").join("//host/share/a.png")));
+        assert!(on_this_computer(&std::path::Path::new(r"C:\ws").join("a.png")));
+    }
+
+    #[test]
+    fn what_asks_after_reading_the_web() {
+        let asks = |name: &str, args: &str, full: bool| {
+            asks_after_web(&ToolCall { id: "1".into(), name: name.into(), arguments: args.into() }, full)
+        };
+        for full in [false, true] {
+            assert!(asks("create_agent", r#"{"name":"A","keep":true}"#, full));
+            assert!(!asks("create_agent", r#"{"name":"A"}"#, full), "a one-off helper is ordinary work");
+            assert!(asks("keep_agent", "{}", full) && asks("request_tools", "{}", full) && asks("create_routine", "{}", full));
+            assert!(!asks("delegate_task", "{}", full) && !asks("write_file", "{}", full));
+        }
+        assert!(asks("memory", "{}", false) && !asks("memory", "{}", true));
     }
 
     #[test]

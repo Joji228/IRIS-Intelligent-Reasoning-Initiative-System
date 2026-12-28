@@ -229,7 +229,7 @@ private fun ModelsPage(vm: IrisViewModel, back: () -> Unit) {
 
 val AUTO_MODES = listOf(
     Triple("off", "Ask", "Every command waits for your approval."),
-    Triple("careful", "Careful", "Safe steps run by themselves; anything that could do damage asks you."),
+    Triple("careful", "Auto", "Ordinary work runs by itself. It asks only for what can't be undone, your secrets, security, money, or anything off-task."),
     Triple("full", "Full auto", "Runs without interruptions. Only dangerous things ask you."),
 )
 
@@ -259,7 +259,7 @@ private fun ApprovalsPage(vm: IrisViewModel, back: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Orb(a, 30.dp, still = true)
                         Txt(a.name, 15.sp, C.text, FontWeight.Medium, Modifier.weight(1f), maxLines = 2)
-                        Segmented(listOf("off" to "Ask", "careful" to "Careful", "full" to "Full"), own) { mode ->
+                        Segmented(listOf("off" to "Ask", "careful" to "Auto", "full" to "Full"), own) { mode ->
                             if (mode != own) vm.setAuto(a.id, mode)
                         }
                     }
