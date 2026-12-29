@@ -58,7 +58,10 @@ export function glide(node: HTMLElement) {
   place();
   const changed = new MutationObserver(place);
   changed.observe(node, { subtree: true, attributes: true, attributeFilter: ['class'] });
-  const resized = new ResizeObserver(place);
+  const resized = new ResizeObserver(() => {
+    placed = false; // (another size: just there, no gliding)
+    place();
+  });
   resized.observe(node);
   return {
     destroy() {

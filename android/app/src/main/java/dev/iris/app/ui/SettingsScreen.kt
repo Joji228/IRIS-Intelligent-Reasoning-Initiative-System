@@ -30,7 +30,6 @@ import dev.iris.app.data.Fallback
 import dev.iris.app.data.IrisViewModel
 import dev.iris.app.data.Limits
 import dev.iris.app.data.UsageDaily
-import dev.iris.app.data.MemoryText
 import dev.iris.app.data.ResponseStyle
 import dev.iris.app.data.Screen
 import dev.iris.app.data.SearchStatus
@@ -43,20 +42,21 @@ private data class Section(val id: String, val title: String, val icon: androidx
 
 private val GROUPS = listOf(
     "General" to listOf(
-        Section("responses", "Personality & memory", Lucide.MessageText, "How they talk, what they know of you"),
+        Section("responses", "Personality & memory", Lucide.MessageText, "How they talk, what they remember"),
         Section("voice", "Voice & calls", Lucide.Mic, "Speech, voices, language"),
-        Section("notifications", "Notifications", Lucide.Bell, "What this phone tells you about"),
+        Section("notifications", "Notifications", Lucide.Bell, "What you hear about, quiet hours"),
     ),
     "Agents" to listOf(
         Section("models", "Models & providers", Lucide.Cpu, "Model, thinking, long chats"),
         Section("approvals", "Approvals & activity", Lucide.ShieldCheck, "What runs without asking you"),
-        Section("search", "Web & services", Lucide.Plug, "Search, connections, logins"),
-        Section("routines", "Routines", Lucide.Calendar, "What agents do on a schedule"),
+        Section("search", "Web & services", Lucide.Plug, "Search, Gmail and calendar, logins"),
+        Section("routines", "Routines", Lucide.Calendar, "Morning brief, scheduled work"),
         Section("skills", "Skills", Lucide.BookOpen, "How-tos the team saved"),
     ),
     "Server" to listOf(
         Section("limits", "Usage & limits", Lucide.Gauge, "Tokens, cost, caps"),
         Section("devices", "Devices & remote access", Lucide.Smartphone, "Paired devices, adding one"),
+        Section("backups", "Backups & undo", Lucide.Archive, "Going back, undoing changes"),
         Section("about", "About & updates", Lucide.Info, "Version, updates, unpairing"),
     ),
 )
@@ -109,6 +109,7 @@ fun SettingsScreen(vm: IrisViewModel, page: String?) {
         "notifications" -> NotificationsPage(vm, back)
         "voice" -> VoicePage(vm, back)
         "problems" -> ProblemsPage(vm, back)
+        "backups" -> BackupPage(vm, back)
         else -> SettingsPage(vm, page, back)
     }
 }
@@ -287,13 +288,11 @@ private fun ResponsesPage(vm: IrisViewModel, back: () -> Unit) {
     var saved by remember { mutableStateOf<ResponseStyle?>(null) }
     var preset by remember { mutableStateOf("balanced") }
     var custom by remember { mutableStateOf("") }
-    var memory by remember { mutableStateOf<MemoryText?>(null) }
-    var memoryText by remember { mutableStateOf("") }
+    // Whose memory is shown: what all agents know about the user, or one agent's own notes.
+    var memoryOf by remember { mutableStateOf("user") }
     var busy by remember { mutableStateOf(false) }
-    var savingMemory by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         vm.attempt { style() }?.let { saved = it; preset = it.preset; custom = it.custom }
-        vm.attempt { userMemory() }?.let { memory = it; memoryText = it.text }
     }
     Page("Personality & memory", back) {
         item {
@@ -316,20 +315,11 @@ private fun ResponsesPage(vm: IrisViewModel, back: () -> Unit) {
             }
         }
         item {
-            val m = memory
             Card {
-                CardTitle("What agents know about you", "Every agent reads this, and adds to it when you tell them something worth remembering.")
-                TextArea(memoryText, { memoryText = it }, "Nothing yet.", minHeight = 140, mono = true, maxLength = m?.limit)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Txt("${memoryText.trim().length} / ${m?.limit ?: "…"}", 12.sp, C.faint, modifier = Modifier.weight(1f))
-                    Button("Save", {
-                        savingMemory = true
-                        scope.launch {
-                            vm.attempt { putUserMemory(memoryText) }?.let { memory = it; memoryText = it.text; vm.showToast("Memory saved") }
-                            savingMemory = false
-                        }
-                    }, enabled = m != null && memoryText != m.text, busy = savingMemory)
-                }
+                CardTitle("What your agents remember", "Kept across chats and read before every reply. Agents add to it themselves and show it in the chat; what you make them forget stays forgotten. The chats themselves keep their text.")
+                Chips(listOf("user" to "About you") + vm.agents.map { it.id to it.name }, memoryOf) { memoryOf = it }
+                if (memoryOf == "user") MemoryList(vm, "user", "Nothing yet. All your agents share what is here.", "Lives in Lisbon, prefers °C and euros")
+                else MemoryList(vm, memoryOf, "Nothing yet. ${vm.agent(memoryOf)?.name} notes here what will matter later, for itself.", "Orders go out on Tuesdays")
             }
         }
     }

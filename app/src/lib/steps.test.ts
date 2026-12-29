@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { askedFor, noteOf, purposeOf, continues, fromEngine, planOf, repeatedBelow, saidEarlier, stepTitle, thought } from './steps.ts';
+import { askedFor, noteOf, purposeOf, continues, fromEngine, learned, memories, planOf, repeatedBelow, saidEarlier, stepTitle, thought } from './steps.ts';
 import type { Message, ToolStep } from './types.ts';
 
 const step = (o: Partial<ToolStep>) => ({ id: '1', name: 'run_command', arguments: '{"command":"Get-Item\\n  a"}', status: 'done', summary: 'Ran `Get-Item a` · exit 0', output: '', started_at: 0, finished_at: 1, ...o }) as ToolStep;
@@ -79,4 +79,13 @@ test('replies minutes apart read as one', () => {
   assert.ok(continues(msg({ created_at: 60_000 }), msg({})));
   assert.ok(!continues(msg({ created_at: 600_000 }), msg({})));
   assert.ok(!continues(msg({}), msg({ role: 'user' })));
+});
+
+test('what was learned is said in its own words', () => {
+  const memory = (o: Partial<ToolStep>) => step({ name: 'memory', change_id: 'c', ...o });
+  assert.deepEqual(learned(memory({ arguments: '{"action":"add","content":"Likes tea"}', summary: 'Saved to USER.md: “Likes…”' })), { verb: 'learned', text: 'Likes tea' });
+  assert.deepEqual(learned(memory({ arguments: '{"action":"remove","old":"tea"}', summary: 'Removed from USER.md: “Likes “green” tea”' })), { verb: 'forgot', text: 'Likes “green” tea' });
+  assert.deepEqual(learned(memory({ arguments: '{"act', summary: 'Saved to MEMORY.md: “x”' })), { verb: 'learned', text: 'x' });
+  const round = { reasoning: '', content: '', tools: [memory({}), memory({ status: 'error' }), memory({ change_id: undefined }), step({ change_id: 'd' })] };
+  assert.equal(memories([round]).length, 1);
 });

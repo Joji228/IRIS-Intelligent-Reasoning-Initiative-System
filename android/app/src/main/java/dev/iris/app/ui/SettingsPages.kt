@@ -94,7 +94,8 @@ private fun RoutinesPage(vm: IrisViewModel, back: () -> Unit) {
     var routines by remember { mutableStateOf<List<Routine>?>(null) }
     var editing by remember { mutableStateOf<Routine?>(null) }
     var starting by remember { mutableStateOf(setOf<String>()) }
-    suspend fun load() { vm.attempt { routines() }?.let { routines = it } }
+    var briefVersion by remember { mutableStateOf(0) }
+    suspend fun load() { vm.attempt { routines() }?.let { routines = it.filter { r -> r.kind != "brief" } } }
     LaunchedEffect(Unit) { load() }
 
     val form = editing
@@ -105,6 +106,7 @@ private fun RoutinesPage(vm: IrisViewModel, back: () -> Unit) {
     Page("Routines", back, action = {
         IconButton(Lucide.Plus, { editing = Routine("", vm.orderedAgents.firstOrNull()?.id.orEmpty(), schedule = "daily 08:00") }, C.accentHi)
     }) {
+        item { BriefCard(vm, ::when_) }
         item { Hint("What agents do on a schedule. You can also just ask one: \"check my site every morning at 8\".") }
         val list = routines
         when {
@@ -277,11 +279,12 @@ private fun ConnectionsPage(vm: IrisViewModel, back: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { vm.attempt { mcp() }?.let { servers = it } }
     Page("Connected services", back) {
-        item { Hint("Services agents can use (MCP). Anything that changes something asks you first. Add or edit them on the server.") }
+        item { GoogleCard(vm) }
+        item { Hint("Other services agents can use (MCP). Anything that changes something asks you first. Add or edit them on the server.") }
         val list = servers
         when {
             list == null -> item { Loading() }
-            list.isEmpty() -> item { Empty("Nothing connected yet. Add services in Settings → Connected services on the server.") }
+            list.isEmpty() -> item { Empty("No other services yet. Add them in Settings → Web & services in the web or desktop app.") }
             else -> {
                 items(list, key = { it.name }) { s ->
                     Card {

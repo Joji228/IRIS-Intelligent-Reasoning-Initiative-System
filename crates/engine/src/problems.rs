@@ -45,6 +45,8 @@ pub async fn run_forever(st: AppState) {
 
 fn after_reply(st: &AppState, m: &Message) {
     match m.status {
+        // (The morning brief names no model: it says nothing about whether the agent works again.)
+        MessageStatus::Complete if m.model.is_none() => {}
         MessageStatus::Complete => {
             if st.store.resolve_thread_problems(&m.thread_id).unwrap_or(0) > 0 {
                 st.emit(Event::ProblemsChanged);

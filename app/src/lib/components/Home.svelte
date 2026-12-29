@@ -1,7 +1,7 @@
 <script lang="ts">
   // Home: ask Iris something straight away, and see what needs you. The agents are in the
   // sidebar; where it's folded or there is none (phones), they are listed here.
-  import { Bell, Plus, Search, Settings, TriangleAlert, X } from '@lucide/svelte';
+  import { ArrowUpRight, Bell, KeyRound, Plus, Search, Settings, TriangleAlert, X } from '@lucide/svelte';
   import { alerts } from '../alerts.svelte';
   import { app } from '../app.svelte';
   import { layout } from '../layout.svelte';
@@ -10,6 +10,7 @@
   import AgentAvatar from './AgentAvatar.svelte';
   import AgentRow from './AgentRow.svelte';
   import Composer from './Composer.svelte';
+  import GetMore from './GetMore.svelte';
   import CreditBadge from './CreditBadge.svelte';
   import NewsList from './NewsList.svelte';
   import { MAX_AGENTS } from '../types';
@@ -27,6 +28,15 @@
           : 'Everything is quiet',
   );
 
+  // Nothing was ever asked: a few first tasks that work right away, one tap each.
+  const fresh = $derived(app.previewsLoaded && !Object.keys(app.previews).length && !working.length);
+  const starters = [
+    'What can you do for me?',
+    'Check how my computer is doing: disk space, memory and updates',
+    'Find the most important news of today and sum it up in five lines',
+    'Help me plan my week. Ask me what you need to know',
+  ];
+
   // The message goes to Iris, in her chat.
   async function ask(text: string, files: File[]) {
     if (!iris) return false;
@@ -43,7 +53,7 @@
       <span class="ml-1.5 text-[15px] font-semibold tracking-tight">I.R.I.S.</span>
     {/if}
     <span class="flex-1"></span>
-    <CreditBadge />
+    {#if app.aiConnected}<CreditBadge />{/if}
     {#if layout.narrow}
       <button class="grid size-10 place-items-center rounded-xl text-muted" onclick={() => (app.modal = { kind: 'search' })} aria-label="Search chats"><Search size={19} /></button>
       <button class="grid size-10 place-items-center rounded-xl text-muted" onclick={() => (app.modal = { kind: 'settings' })} aria-label="Settings"><Settings size={19} /></button>
@@ -58,14 +68,36 @@
           <AgentAvatar agent={iris} size={84} working={app.isWorking(iris.id)} waiting={app.isWaiting(iris.id)} mood={app.moods[iris.id]} activity={app.activityOf(iris.id)} sleepy={app.sleepy} />
         </div>
       {/if}
-      <h1 class="text-[26px] font-semibold tracking-tight md:text-center md:text-[30px]">{greeting()}</h1>
-      <p class="mt-1 text-[14px] md:text-center {app.pendingApprovals.length ? 'text-warn' : 'text-faint'}">{status}</p>
+      <h1 class="text-[26px] font-semibold tracking-tight md:text-center md:text-[30px]">{greeting()}{app.setup.name ? `, ${app.setup.name}` : ''}</h1>
+      <p class="mt-1 text-[14px] md:text-center {app.pendingApprovals.length ? 'text-warn' : 'text-faint'}">{fresh && app.aiConnected ? 'What should we start with?' : status}</p>
     </div>
 
-    {#if iris}
+    {#if iris && !app.aiConnected}
+      <!-- Without an AI nobody can answer: say so here, not in the first failed reply -->
+      <button
+        class="mt-6 flex w-full items-center gap-3 rounded-2xl border border-line-strong bg-surface px-4 py-3.5 text-left transition hover:bg-elevated"
+        onclick={() => (app.setupOpen = true)}
+      >
+        <KeyRound size={18} class="shrink-0 text-accent-hi" />
+        <span class="min-w-0 flex-1">
+          <span class="block text-[14px] font-medium">Connect an AI to start</span>
+          <span class="block text-[12.5px] text-faint">{iris.name} can't answer before that. It takes a minute.</span>
+        </span>
+      </button>
+    {:else if iris}
       <div class="mt-6">
         <Composer agentId={iris.id} placeholder="Ask {iris.name} anything…" running={false} disabled={app.conn !== 'online'} onsend={ask} />
       </div>
+      {#if fresh}
+        <div class="mt-3 flex flex-col animate-fade-in" aria-label="Ideas for a first task">
+          {#each starters as s (s)}
+            <button class="group flex items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[13.5px] text-muted transition hover:bg-hover/60 hover:text-text" disabled={app.conn !== 'online'} onclick={() => ask(s, [])}>
+              <span class="min-w-0 flex-1">{s}</span>
+              <ArrowUpRight size={15} class="shrink-0 text-faint transition group-hover:text-accent-hi" />
+            </button>
+          {/each}
+        </div>
+      {/if}
     {/if}
 
     <!-- Who has something for the user or is at work. (Without the sidebar the list below says it.) -->
@@ -95,6 +127,8 @@
           </button>
       </div>
     {/if}
+
+    {#if app.setup.tips && app.aiConnected}<GetMore />{/if}
 
     {#if !layout.list}
       <div class="mt-7 -mx-1.5 flex flex-col gap-0.5">

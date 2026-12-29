@@ -233,6 +233,10 @@ pub(crate) mod tests {
             )),
             queues: Arc::default(),
             mcp: Arc::default(),
+            google: Arc::default(),
+            backups: Arc::default(),
+            quiet: Arc::default(),
+            setup: Arc::default(),
         }
     }
 

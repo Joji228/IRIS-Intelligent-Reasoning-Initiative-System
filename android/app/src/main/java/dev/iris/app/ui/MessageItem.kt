@@ -9,6 +9,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import dev.iris.app.data.copyText
 import dev.iris.app.data.fromEngine
+import dev.iris.app.data.memories
 import dev.iris.app.data.planOf
 import dev.iris.app.data.saidEarlier
 import kotlinx.coroutines.delay
@@ -275,6 +276,7 @@ private fun AssistantMessage(vm: IrisViewModel, message: Message, agent: Agent?,
             if (lastRound.content.isNotEmpty()) Reply(lastRound.content, streaming, spokenTo)
             if (asks) for (step in lastRound.tools) QuestionCard(vm, agent, step, answer, live = !streaming)
         }
+        for (step in memories(rounds)) LearnedCard(vm, step, agent?.name ?: "Iris", streaming)
         if (idle) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.heightIn(min = 40.dp)) {
             Orb(agent, 26.dp, working = true)
             Shimmer(agent?.let { vm.statusLine(it.id) } ?: "Thinking…", 14.sp)

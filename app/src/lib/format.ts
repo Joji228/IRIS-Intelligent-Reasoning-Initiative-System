@@ -5,6 +5,13 @@ export function formatTokens(n: number): string {
   return String(Math.round(n));
 }
 
+/** 1234567 -> "1.2 MB". */
+export function fileSize(bytes: number): string {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${bytes ? Math.max(1, Math.round(bytes / 1024)) : 0} KB`;
+}
+
 /** Friendly names for model ids that hide their version. */
 const MODEL_VERSIONS: Record<string, string> = {
   'deepseek-flash': 'DeepSeek V4.1 Flash',

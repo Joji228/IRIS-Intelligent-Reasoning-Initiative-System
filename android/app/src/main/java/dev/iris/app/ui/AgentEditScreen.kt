@@ -30,7 +30,6 @@ import dev.iris.app.data.AGENT_COLORS
 import dev.iris.app.data.Agent
 import dev.iris.app.data.BUILT_IN_ABILITIES
 import dev.iris.app.data.IrisViewModel
-import dev.iris.app.data.MemoryText
 import dev.iris.app.data.REASONING_LEVELS
 import dev.iris.app.data.modelName
 import kotlinx.coroutines.launch
@@ -55,18 +54,14 @@ fun AgentEditScreen(vm: IrisViewModel, agent: Agent) {
     var tools by remember(agent.id) { mutableStateOf(agent.tools) }
     var provider by remember(agent.id) { mutableStateOf(agent.provider) }
     var model by remember(agent.id) { mutableStateOf(agent.model) }
-    var memory by remember(agent.id) { mutableStateOf<MemoryText?>(null) }
-    var memoryText by remember(agent.id) { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(agent.id) {
-        vm.attempt { agentMemory(agent.id) }?.let { memory = it; memoryText = it.text }
         if (vm.providers.isEmpty()) vm.loadModelSettings()
     }
 
     val dirty = name != agent.name || description != agent.description || color != agent.color || prompt != agent.systemPrompt ||
         reasoning != agent.reasoningEffort || tools != agent.tools || provider != agent.provider || model != agent.model ||
-        auto != (if (!agent.autoApprove) "off" else if (agent.autoFull) "full" else "careful") ||
-        (memory != null && memoryText != memory?.text)
+        auto != (if (!agent.autoApprove) "off" else if (agent.autoFull) "full" else "careful")
 
     fun save() {
         busy = true
@@ -86,10 +81,8 @@ fun AgentEditScreen(vm: IrisViewModel, agent: Agent) {
             }
             val saved = vm.attempt { patchAgent(agent.id, patch) }
             if (saved != null) vm.agentSaved(saved)
-            val m = memory
-            val memOk = if (m != null && memoryText != m.text) vm.attempt { putAgentMemory(agent.id, memoryText) }?.also { memory = it } != null else true
             busy = false
-            if (saved != null && memOk) {
+            if (saved != null) {
                 vm.showToast("${saved.name} saved")
                 vm.back()
             }
@@ -172,11 +165,9 @@ fun AgentEditScreen(vm: IrisViewModel, agent: Agent) {
             }
         }
         item {
-            val m = memory
             Card {
-                CardTitle("Long-term memory", "MEMORY.md: notes ${agent.name} keeps across chats and compactions. It adds to them itself.")
-                TextArea(memoryText, { memoryText = it }, "Nothing yet.", minHeight = 110, mono = true, maxLength = m?.limit)
-                Txt("${memoryText.trim().length} / ${m?.limit ?: "…"}", 12.sp, C.faint)
+                CardTitle("What ${agent.name} remembers", "Its own notes, kept across chats. Changes here count at once.")
+                MemoryList(vm, agent.id, "Nothing yet. ${agent.name} notes here what will matter later.", "Orders go out on Tuesdays")
             }
         }
         item {

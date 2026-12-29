@@ -215,12 +215,13 @@ fn read_outside_content_before(messages: &[Message], current: &str) -> bool {
         .rev()
         .find(|m| m.role == MessageRole::User)
         .is_some_and(|m| m.content.contains(crate::outside::TASK_NOTE_START));
+    let last = messages.iter().rposition(|m| m.role == MessageRole::Assistant && m.id != current);
     handed_over
-        || messages
-            .iter()
-            .rev()
-            .find(|m| m.role == MessageRole::Assistant && m.id != current)
-            .is_some_and(crate::outside::reply_read_outside)
+        || last.is_some_and(|i| {
+            // (The morning brief has no steps: the note it was written from says what is in it.)
+            let noted = i.checked_sub(1).is_some_and(|n| messages[n].role == MessageRole::User && messages[n].content.contains(crate::outside::OUTSIDE_LABEL));
+            noted || crate::outside::reply_read_outside(&messages[i])
+        })
 }
 
 /// What the agent was asked to do now (the newest message from the user, another agent or a
@@ -400,6 +401,7 @@ impl Reply<'_> {
         enabled.extend(self.granted.iter().cloned());
         let mut specs = tools::specs_for(&enabled);
         if enabled.iter().any(|t| t == "mcp") {
+            specs.extend(crate::google::specs(self.state));
             specs.extend(self.state.mcp.specs());
         }
         if enabled.iter().any(|t| t == "dev") {
@@ -886,7 +888,7 @@ impl Reply<'_> {
         const LOOKUPS: &[&str] = &[
             "web_search", "web_fetch", "get_time", "list_files", "search_files", "read_file", "search_chats", "about_iris", "use_skill",
             "list_agents", "check_task", "system_status", "app_updates", "search_apps", "get_settings", "list_models", "list_routines",
-            "list_accounts", "code_status", "code_search", "code_read", "code_diff",
+            "list_accounts", "code_status", "code_search", "code_read", "code_diff", "mail_search", "mail_read", "calendar_events",
         ];
         LOOKUPS.contains(&call.name.as_str())
             && self.specs().iter().any(|s| s.name == call.name)
@@ -1170,6 +1172,8 @@ impl Reply<'_> {
         }
         // A task takes along what its writer knows to be the user's own text.
         let handed = if call.name == "delegate_task" { format!("{}{}", self.private, self.earlier_private) } else { String::new() };
+        // How things are now, for the user's Undo.
+        let was = if allowed { crate::undo::before(self.state, self.agent, call) } else { None };
         let outcome = if allowed && call.name == "ask_user" {
             tools::ask_user(call)
         } else if allowed && call.name == "request_tools" {
@@ -1194,6 +1198,10 @@ impl Reply<'_> {
                 summary: format!("Unavailable tool {}", call.name),
             }
         };
+        if let Some(was) = was.filter(|_| outcome.ok) {
+            self.rounds[round].tools[idx].change_id =
+                crate::undo::after(self.state, self.agent, self.thread_id, self.reply_id, call, &outcome.summary, was);
+        }
         Some(self.settle(round, idx, call, outcome, auto, ctx, started))
     }
 
@@ -1208,6 +1216,8 @@ impl Reply<'_> {
             output: String::new(),
             approval_id: None,
             auto_approved: None,
+            change_id: None,
+            undone: false,
             started_at: now_ms(),
             finished_at: None,
         });
@@ -1398,6 +1408,8 @@ impl Reply<'_> {
             "power" => "This can turn off or restart the server.",
             "code_apply" => "This changes I.R.I.S. itself.",
             "code_install" => "This installs a new version of I.R.I.S.",
+            "mail_send" => "This sends a mail in your name.",
+            "calendar_change" => "This changes your calendar.",
             "browser_login" => "It signs in with one of your saved accounts.",
             "browser_click" | "browser_type" => "This may send, order or pay for something.",
             "create_routine" if crate::routines::needs_approval(call, mode) => "This command would run by itself, on a schedule.",
@@ -1428,7 +1440,10 @@ impl Reply<'_> {
             created_at: now_ms(),
             reason: Some(reason),
             // Code changes show the user the whole diff; a possible leak says so.
-            detail: crate::develop::approval_detail(call).await.or(leak),
+            detail: match crate::develop::approval_detail(call).await.or(leak) {
+                Some(d) => Some(d),
+                None => crate::google::approval_detail(self.state, call).await,
+            },
         };
         let (tx, rx) = oneshot::channel();
         self.state.approvals.lock().unwrap().insert(approval.id.clone(), (approval.clone(), tx));
@@ -1655,7 +1670,10 @@ fn rounds_as_history(rounds: Vec<Round>, max_output: usize, whole: bool) -> Vec<
         let content = if whole { round.content } else { shrink_visuals(&round.content) };
         history.push(ChatMessage::assistant(content, round.reasoning, calls));
         for s in steps {
-            let output = if s.output.is_empty() { format!("({})", s.status.as_str()) } else { tools::shorten(&s.output, max_output) };
+            let mut output = if s.output.is_empty() { format!("({})", s.status.as_str()) } else { tools::shorten(&s.output, max_output) };
+            if s.undone {
+                output.push_str("\n\n[The user undid this change afterwards: it is as it was before. Don't make it again unless they ask.]");
+            }
             history.push(ChatMessage::tool_result(s.id, output));
         }
     }
@@ -1694,7 +1712,9 @@ async fn execute(
     } else if tools::SYSTEM_FUNCTIONS.contains(&name) {
         crate::system::run(call).await
     } else if name == "memory" {
-        crate::memory::run(st, me, call)
+        crate::memory::run(st, me, thread_id, call, tainted)
+    } else if crate::google::FUNCTIONS.contains(&name) {
+        crate::google::run(st, call).await
     } else if name.starts_with(tools::MCP_PREFIX) {
         st.mcp.call(call).await
     } else if crate::develop::FUNCTIONS.contains(&name) {
@@ -1992,6 +2012,8 @@ mod tests {
             output: "y".repeat(9_000),
             approval_id: None,
             auto_approved: None,
+            change_id: None,
+            undone: false,
             started_at: 0,
             finished_at: None,
         };
@@ -2282,6 +2304,12 @@ mod tests {
         let clean = reply("a1b", "assistant", &[("get_time", "done")]);
         assert!(!read_outside_content_before(&[web, user.clone(), clean, user, current], "a2"));
         assert!(!read_outside_content_before(&[], "a2"));
+        // A morning brief with the calendar and mail in it counts, though it has no steps.
+        let mut note = reply("b0", "user", &[]);
+        note.content = format!("[Routine: Morning brief] Facts gathered by I.R.I.S.:\n{}\n…", crate::outside::OUTSIDE_LABEL);
+        let brief = reply("b1", "assistant", &[]);
+        let (user, current) = (reply("u2", "user", &[]), reply("a2", "assistant", &[]));
+        assert!(read_outside_content_before(&[note, brief, user, current], "a2"));
     }
 
     #[test]

@@ -252,6 +252,26 @@ pub struct Attachment {
     pub kind: String,
 }
 
+/// Something an agent changed that can be put back: a file, a memory entry, a skill, a
+/// setting or a routine. `before` and `after` are JSON; what is in them depends on `kind`
+/// (see the engine's `undo.rs`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    pub id: String,
+    pub kind: String,
+    pub agent_id: String,
+    pub thread_id: String,
+    pub message_id: String,
+    /// The step in that message.
+    pub call_id: String,
+    /// One line for people ("Edited notes/todo.md").
+    pub title: String,
+    pub before: String,
+    pub after: String,
+    pub created_at: i64,
+    pub undone_at: Option<i64>,
+}
+
 /// One model call within a reply.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Round {
@@ -284,6 +304,12 @@ pub struct ToolStep {
     /// Why auto mode ran it without asking, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_approved: Option<String>,
+    /// The change this step made, when it can be undone (see [`Change`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_id: Option<String>,
+    /// The user undid it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undone: bool,
     #[serde(default)]
     pub started_at: i64,
     #[serde(default)]

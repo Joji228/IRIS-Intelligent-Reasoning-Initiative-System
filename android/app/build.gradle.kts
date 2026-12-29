@@ -19,8 +19,8 @@ android {
         targetSdk = 36
         // versionCode only ever goes up (Android refuses to install a lower one over the
         // app already on the phone); versionName is what the user sees.
-        versionCode = 35
-        versionName = "0.4.7"
+        versionCode = 36
+        versionName = "0.4.8"
     }
 
     // Release signing comes from keystore.properties next to this folder's settings file,

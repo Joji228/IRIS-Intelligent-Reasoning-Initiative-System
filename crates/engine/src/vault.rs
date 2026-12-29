@@ -93,6 +93,15 @@ pub fn save(data_dir: &Path, accounts: &[Account]) -> std::io::Result<()> {
     std::fs::rename(tmp, p)
 }
 
+/// Encrypts something of the engine's own the same way (the Google sign-in).
+pub fn seal(plain: &[u8]) -> Option<Vec<u8>> {
+    dpapi::protect(plain)
+}
+
+pub fn unseal(sealed: &[u8]) -> Option<Vec<u8>> {
+    dpapi::unprotect(sealed)
+}
+
 #[cfg(windows)]
 mod dpapi {
     use windows_sys::Win32::{

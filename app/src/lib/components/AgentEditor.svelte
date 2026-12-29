@@ -6,6 +6,7 @@
   import { ABILITY_GROUPS, BUILT_IN_ABILITIES } from '../types';
   import { colorChoices, nextColor, templates, type Template } from '../templates';
   import AgentAvatar from './AgentAvatar.svelte';
+  import MemoryList from './MemoryList.svelte';
   import Modal from './Modal.svelte';
   import Select from './Select.svelte';
   import Switch from './Switch.svelte';
@@ -45,17 +46,6 @@
   }
   if (existing?.provider) void loadModels();
 
-  // Long-term memory (MEMORY.md), loaded for existing agents.
-  let memory = $state('');
-  let savedMemory = '';
-  let memoryLimit = $state(3000);
-  if (editId && app.api) {
-    void app.api.agentMemory(editId).then((m) => {
-      memory = savedMemory = m.text;
-      memoryLimit = m.limit;
-    }).catch(() => {});
-  }
-
   let saving = $state(false);
   let confirmDelete = $state(false);
 
@@ -91,13 +81,6 @@
       model: provider ? model.trim() : '',
       tools,
     });
-    if (saved && editId && memory.trim() !== savedMemory.trim()) {
-      try {
-        await app.api?.putAgentMemory(editId, memory);
-      } catch (e) {
-        app.error(e);
-      }
-    }
     saving = false;
     if (saved) {
       app.modal = null;
@@ -231,16 +214,8 @@
 
     {#if existing}
       <div>
-        <label class="label" for="agent-memory">
-          Long-term memory <span class="font-normal text-faint">· MEMORY.md · {memory.trim().length} / {memoryLimit}</span>
-        </label>
-        <textarea
-          id="agent-memory"
-          class="input min-h-24 resize-y font-mono text-[12.5px] leading-relaxed"
-          maxlength={memoryLimit}
-          bind:value={memory}
-          placeholder="Notes {existing.name} keeps across chats and compactions. It adds to them itself; you can edit them here."
-        ></textarea>
+        <div class="label">What {existing.name} remembers</div>
+        <MemoryList target={existing.id} empty="Nothing yet. {existing.name} notes here what will matter later." placeholder="Orders go out on Tuesdays" />
       </div>
     {/if}
   </div>

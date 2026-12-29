@@ -7,9 +7,9 @@
 **Your own team of AI agents, on your own PC.**<br>
 Tell them what you need. They do it, and ask before anything risky.
 
-<a href="https://github.com/Joji228/IRIS-Intelligent-Reasoning-Initiative-System/releases/download/v0.4.7/IRIS-Setup-x64-v0.4.7.exe"><img src="https://img.shields.io/badge/Download%20for%20Windows-v0.4.7-8b5cf6?style=for-the-badge" alt="Download for Windows" height="40"></a>
+<a href="https://github.com/Joji228/IRIS-Intelligent-Reasoning-Initiative-System/releases/download/v0.4.8/IRIS-Setup-x64-v0.4.8.exe"><img src="https://img.shields.io/badge/Download%20for%20Windows-v0.4.8-8b5cf6?style=for-the-badge" alt="Download for Windows" height="40"></a>
 &nbsp;
-<a href="https://github.com/Joji228/IRIS-Intelligent-Reasoning-Initiative-System/releases/download/v0.4.7/IRIS-Android-v0.4.7.apk"><img src="https://img.shields.io/badge/Download%20for%20Android-v0.4.7-34d399?style=for-the-badge&logo=android&logoColor=white" alt="Download for Android" height="40"></a>
+<a href="https://github.com/Joji228/IRIS-Intelligent-Reasoning-Initiative-System/releases/download/v0.4.8/IRIS-Android-v0.4.8.apk"><img src="https://img.shields.io/badge/Download%20for%20Android-v0.4.8-34d399?style=for-the-badge&logo=android&logoColor=white" alt="Download for Android" height="40"></a>
 
 <sub>Windows 10/11 · Android 10+ · Free and open source</sub>
 
@@ -27,6 +27,8 @@ Tell them what you need. They do it, and ask before anything risky.
 - 🔒 **Private.** Chats, files and keys stay on your PC. Only what an agent needs goes to the AI model you picked.
 - 📱 **Everywhere.** On your desktop, and from any browser or phone through your own encrypted relay.
 - 🎙️ **By voice.** Call an agent like a friend, in English or Greek.
+- ☀️ **Fits your day.** A morning brief, quiet hours, and Gmail and Google Calendar if you connect them.
+- 💾 **Easy to undo.** It backs itself up every night, and you can see and edit what each agent remembers.
 
 ## See it
 
@@ -48,8 +50,8 @@ Tell them what you need. They do it, and ask before anything risky.
 
 ## Get started
 
-1. **[Download the installer](https://github.com/Joji228/IRIS-Intelligent-Reasoning-Initiative-System/releases/download/v0.4.7/IRIS-Setup-x64-v0.4.7.exe)** and run it. If Windows warns you, choose *More info → Run anyway*: the installer isn't signed yet.
-2. **Add a model** in *Settings → Models & providers*. [DeepSeek](https://platform.deepseek.com/) is the default and costs very little. OpenAI, OpenRouter, local models and others work too.
+1. **[Download the installer](https://github.com/Joji228/IRIS-Intelligent-Reasoning-Initiative-System/releases/download/v0.4.8/IRIS-Setup-x64-v0.4.8.exe)** and run it. If Windows warns you, choose *More info → Run anyway*: the installer isn't signed yet.
+2. **Follow the short setup.** It helps you connect an AI: [DeepSeek](https://platform.deepseek.com/) is the default and costs very little. OpenAI, Gemini, Claude, OpenRouter, local models and others work too.
 3. **Say hi to Iris.**
 
 Your agents keep working in the tray when you close the window. Updates take one click.

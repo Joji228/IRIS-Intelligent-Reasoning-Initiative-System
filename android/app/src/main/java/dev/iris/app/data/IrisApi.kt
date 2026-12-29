@@ -3,6 +3,7 @@ package dev.iris.app.data
 import dev.iris.app.link.LinkConnection
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
@@ -36,6 +37,40 @@ class IrisApi(val link: LinkConnection) {
     suspend fun recentThreads(limit: Int = 30): List<Thread> = get("/v1/threads?limit=$limit")
     suspend fun providers(): List<Provider> = get("/v1/providers")
     suspend fun previews(): List<ChatPreview> = get("/v1/previews")
+
+    suspend fun quiet(): Quiet = get("/v1/quiet")
+    suspend fun putQuiet(q: Quiet): Quiet = send(
+        "PUT", "/v1/quiet", buildJsonObject { put("on", q.on); put("from", q.from); put("to", q.to); put("approvals", q.approvals) },
+    )
+    suspend fun brief(): Brief = get("/v1/brief")
+    suspend fun putBrief(b: Brief): Brief = send("PUT", "/v1/brief", buildJsonObject { put("on", b.on); put("at", b.at); put("days", b.days) })
+
+    suspend fun google(): GoogleStatus = get("/v1/google")
+    suspend fun putGoogleApp(id: String, secret: String): GoogleStatus =
+        send("PUT", "/v1/google/app", buildJsonObject { put("client_id", id); put("client_secret", secret) })
+
+    /** The address of Google's page; [port]: where this phone waits for the return. */
+    suspend fun startGoogle(want: GoogleStatus, port: Int): String = send<JsonObject>(
+        "POST", "/v1/google/start",
+        buildJsonObject { put("mail", want.mail); put("calendar", want.calendar); put("send", want.send); put("change", want.change); put("port", port) },
+    ).str("url").orEmpty()
+    suspend fun finishGoogle(address: String): GoogleStatus = send("POST", "/v1/google/finish", buildJsonObject { put("address", address) })
+    suspend fun checkGoogle(): GoogleStatus = send("POST", "/v1/google/check")
+
+    /** True when Google confirmed that it took the permission back. */
+    suspend fun disconnectGoogle(): Boolean = send<JsonObject>("DELETE", "/v1/google")["revoked"]?.jsonPrimitive?.booleanOrNull == true
+
+    // Backups, and undoing what agents changed.
+    suspend fun backups(): BackupStatus = get("/v1/backups")
+    suspend fun makeBackup(): BackupStatus = send("POST", "/v1/backups")
+    suspend fun putBackupSettings(keep: String? = null, copyTo: String? = null): BackupStatus = send(
+        "PUT", "/v1/backups/settings",
+        buildJsonObject { keep?.let { put("keep", it) }; copyTo?.let { put("copy_to", it) } },
+    )
+    suspend fun restoreBackup(id: String): Backup = send("POST", "/v1/backups/$id/restore")
+    suspend fun changes(): List<Change> = get("/v1/changes")
+    suspend fun undo(id: String, redo: Boolean, force: Boolean): Change =
+        send("POST", "/v1/changes/$id/undo", buildJsonObject { put("redo", redo); put("force", force) })
 
     // The problems inbox: failed replies and routines.
     suspend fun problems(): List<Problem> = get("/v1/problems")
@@ -113,11 +148,12 @@ class IrisApi(val link: LinkConnection) {
     suspend fun style(): ResponseStyle = get("/v1/settings/style")
     suspend fun putStyle(s: ResponseStyle): ResponseStyle =
         send("PUT", "/v1/settings/style", buildJsonObject { put("preset", s.preset); put("custom", s.custom) })
-    suspend fun userMemory(): MemoryText = get("/v1/memory/user")
-    suspend fun putUserMemory(text: String): MemoryText = send("PUT", "/v1/memory/user", buildJsonObject { put("text", text) })
-    suspend fun agentMemory(agentId: String): MemoryText = get("/v1/agents/$agentId/memory")
-    suspend fun putAgentMemory(agentId: String, text: String): MemoryText =
-        send("PUT", "/v1/agents/$agentId/memory", buildJsonObject { put("text", text) })
+    /** [target]: "user" (about the user, shared by all agents) or an agent's id. */
+    suspend fun memoryPage(target: String): MemoryPage = get("/v1/memory/$target/entries")
+    /** Rewords [old]; forgets it if [now] is empty; adds [now] if [old] is empty. */
+    suspend fun editMemory(target: String, old: String, now: String): MemoryPage =
+        send("POST", "/v1/memory/$target/entries", buildJsonObject { put("old", old); put("new", now) })
+    suspend fun clearForgotten() { call("DELETE", "/v1/memory/forgotten") }
     /** A partial update: only the fields in [patch] change (snake_case keys). */
     suspend fun patchAgent(agentId: String, patch: JsonObject): Agent = send("PATCH", "/v1/agents/$agentId", patch)
     suspend fun limits(): Limits = get("/v1/settings/limits")

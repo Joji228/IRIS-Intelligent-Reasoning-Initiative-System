@@ -1,6 +1,7 @@
 //! I.R.I.S. domain model and storage.
 
 pub mod model;
+pub mod snapshot;
 pub mod store;
 
 pub use model::*;

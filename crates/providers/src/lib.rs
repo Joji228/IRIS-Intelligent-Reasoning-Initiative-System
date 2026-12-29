@@ -238,6 +238,7 @@ impl OpenAiCompatible {
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         let req = self.http.request(method, self.url(path));
+        let req = if self.base_url.contains("anthropic.com") { req.header("anthropic-version", "2023-06-01") } else { req };
         match &self.api_key {
             Some(key) => req.bearer_auth(key),
             None => req,
@@ -246,6 +247,11 @@ impl OpenAiCompatible {
 
     /// Model ids the provider currently offers (`GET /models`).
     pub async fn list_models(&self) -> Result<Vec<String>, ProviderError> {
+        // OpenRouter lists its models to anyone, so a wrong key would look fine.
+        if self.api_key.is_some() && self.base_url.contains("openrouter.ai") {
+            let key = self.request(reqwest::Method::GET, "key").timeout(Duration::from_secs(20)).send().await?;
+            check_status(key).await?;
+        }
         let resp = self
             .request(reqwest::Method::GET, "models")
             .timeout(Duration::from_secs(20))
@@ -351,14 +357,20 @@ impl OpenAiCompatible {
             parts.extend(m.images.iter().map(|url| json!({ "type": "image_url", "image_url": { "url": url } })));
             body["messages"][i]["content"] = json!(parts);
         }
-        if let Some(t) = opts.temperature {
+        let deepseek = self.base_url.contains("deepseek");
+        let local = ["://localhost", "://127.0.0.1"].iter().any(|l| self.base_url.contains(l));
+        // Newer Claude and OpenAI models refuse any temperature but their own.
+        if let Some(t) = opts.temperature.filter(|_| deepseek || local) {
             body["temperature"] = json!(t);
         }
         // Without thinking DeepSeek stops at 8K tokens unless told otherwise, which cuts a long
         // file in half; with thinking its own default is 64K or more.
-        let quick_deepseek = self.base_url.contains("deepseek") && opts.reasoning == Reasoning::Off;
+        let quick_deepseek = deepseek && opts.reasoning == Reasoning::Off;
         if let Some(n) = opts.max_tokens.or(quick_deepseek.then_some(DEEPSEEK_MAX_OUTPUT)) {
-            body["max_tokens"] = json!(n);
+            // Elsewhere thinking can't be switched off and counts too: leave room for it, or a
+            // short answer never comes. OpenAI has another name for the limit.
+            let limit = if self.base_url.contains("api.openai.com") { "max_completion_tokens" } else { "max_tokens" };
+            body[limit] = json!(if deepseek { n } else { n.saturating_add(THINKING_ROOM) });
         }
         if !opts.tools.is_empty() {
             body["tools"] = json!(opts.tools);
@@ -369,7 +381,7 @@ impl OpenAiCompatible {
         // DeepSeek thinks by default and takes `thinking` plus `reasoning_effort`
         // (low, high or max; medium counts as high). Other providers take the
         // OpenAI-style `reasoning_effort`, which has no "off": that is left out.
-        if self.base_url.contains("deepseek") {
+        if deepseek {
             match opts.reasoning {
                 Reasoning::Provider => {}
                 Reasoning::Off => body["thinking"] = json!({ "type": "disabled" }),
@@ -415,6 +427,9 @@ impl OpenAiCompatible {
         read_events(Box::pin(stream), STREAM_IDLE_TIMEOUT, &mut on_delta).await
     }
 }
+
+/// Added to a limit where the model may think first.
+const THINKING_ROOM: u32 = 4096;
 
 /// The longest answer asked of DeepSeek without thinking (its default with thinking).
 const DEEPSEEK_MAX_OUTPUT: u32 = 65_536;
@@ -897,6 +912,22 @@ mod tests {
         assert_eq!(Reasoning::parse("max"), Reasoning::Max);
         assert_eq!(Reasoning::parse(""), Reasoning::Provider);
         assert_eq!(Reasoning::parse("bogus"), Reasoning::Provider);
+    }
+
+    #[test]
+    fn a_short_answer_is_asked_in_a_way_every_service_takes() {
+        let body = |base: &str| {
+            let opts = ChatOptions { temperature: Some(0.0), max_tokens: Some(200), reasoning: Reasoning::Off, ..Default::default() };
+            OpenAiCompatible::new(base, None).chat_body("m", &[], &opts)
+        };
+        let deepseek = body("https://api.deepseek.com");
+        assert_eq!((&deepseek["temperature"], &deepseek["max_tokens"]), (&json!(0.0), &json!(200)));
+        let claude = body("https://api.anthropic.com/v1");
+        assert!(claude.get("temperature").is_none());
+        assert_eq!(claude["max_tokens"], 200 + THINKING_ROOM);
+        let openai = body("https://api.openai.com/v1");
+        assert!(openai.get("temperature").is_none() && openai.get("max_tokens").is_none());
+        assert_eq!(openai["max_completion_tokens"], 200 + THINKING_ROOM);
     }
 
     #[test]

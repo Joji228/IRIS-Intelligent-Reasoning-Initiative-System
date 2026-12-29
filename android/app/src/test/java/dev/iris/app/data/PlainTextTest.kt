@@ -41,4 +41,15 @@ class PlainTextTest {
         assertEquals(AlertText("Iris needs your OK", "Clearing old logs."), approvalAlert("Iris", a))
         assertEquals("rm x", approvalAlert("Iris", a.copy(arguments = "")).body)
     }
+
+    @Test fun `the morning brief and what was held back`() {
+        val m = Message(id = "1", threadId = "t", role = "assistant", content = "Two things", status = "complete")
+        assertEquals("Your morning brief", replyAlert("Iris", m, "[Routine: Morning brief] Facts")?.title)
+        assertEquals(null, heldAlert(emptyList()))
+        val one = AlertText("Atlas is done", "It works")
+        assertEquals(one, heldAlert(listOf(one)))
+        val many = heldAlert((1..5).map { AlertText("Agent $it", "x") })!!
+        assertEquals("5 things came in while it was quiet", many.title)
+        assertEquals("Agent 2: x\nAgent 3: x\nAgent 4: x\nAgent 5: x\nand 1 more", many.body)
+    }
 }

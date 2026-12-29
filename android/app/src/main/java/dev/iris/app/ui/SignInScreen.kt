@@ -2,7 +2,8 @@ package dev.iris.app.ui
 
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.foundation.Image
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -32,7 +32,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -107,7 +106,7 @@ fun SignInScreen(vm: IrisViewModel) {
     fun paste() {
         val clip = (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
         val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-        if (!pairWith(text)) error = "Copy the pairing link first (Settings → Remote access on the server)."
+        if (!pairWith(text)) error = "Copy the pairing link first (Settings → Devices & remote access on your computer)."
     }
 
     suspend fun engineKey(): String {
@@ -129,19 +128,15 @@ fun SignInScreen(vm: IrisViewModel) {
             Modifier.widthIn(max = 420.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 36.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Image(painterResource(R.drawable.iris_logo), null, Modifier.size(64.dp).clip(RoundedCornerShape(Radius.md)))
-            Spacer(Modifier.height(18.dp))
-            Txt("I.R.I.S.", 24.sp, C.text, FontWeight.SemiBold)
-            Txt("Pair this phone to reach your agents from anywhere", 14.sp, C.muted, modifier = Modifier.padding(top = 4.dp), align = TextAlign.Center)
+            Orb(null, 112.dp, poke = true)
+            Spacer(Modifier.height(20.dp))
+            Txt("Hi, I'm Iris", 28.sp, C.text, FontWeight.SemiBold)
+            Txt("Pair this phone with your computer to reach me and your agents from anywhere.", 15.sp, C.muted, modifier = Modifier.padding(top = 6.dp), align = TextAlign.Center, lineHeight = 21.sp)
 
-            Spacer(Modifier.height(28.dp))
+            PairingSteps(Modifier.padding(top = 26.dp, bottom = 18.dp))
             Button("Scan the pairing QR code", ::scan, Modifier.fillMaxWidth(), Lucide.ScanLine, busy = busy, padding = PaddingValues14)
             Spacer(Modifier.height(10.dp))
             Button("Paste a pairing link", ::paste, Modifier.fillMaxWidth(), primary = false, enabled = !busy, padding = PaddingValues14)
-            Txt(
-                "On the server: Settings → Remote access → Show a pairing code.",
-                13.sp, C.faint, modifier = Modifier.padding(top = 12.dp), align = TextAlign.Center,
-            )
             if (!byHand && error.isNotEmpty()) Txt(error, 13.5.sp, C.danger, modifier = Modifier.padding(top = 12.dp), align = TextAlign.Center)
 
             Spacer(Modifier.height(18.dp))
@@ -168,7 +163,7 @@ fun SignInScreen(vm: IrisViewModel) {
                     Label("Relay address")
                     Field(relay, { relay = it }, placeholder = "https://iris-you.workers.dev",
                         keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
-                    Txt("Shown on the server in Settings → Remote access.", 12.sp, C.faint, modifier = Modifier.padding(top = 6.dp))
+                    Txt("Shown on your computer in Settings → Devices & remote access.", 12.sp, C.faint, modifier = Modifier.padding(top = 6.dp))
                 }
                 if (mode == Mode.Code) {
                     Column {
@@ -220,13 +215,20 @@ fun SignInScreen(vm: IrisViewModel) {
                     padding = PaddingValues14,
                 )
             } }
-            Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt(
+                "No I.R.I.S. on a computer yet? Get it", 13.5.sp, C.accentHi, FontWeight.Medium,
+                Modifier.press { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GET_IRIS))) } }.padding(horizontal = 12.dp, vertical = 14.dp),
+            )
+            Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Lucide.ShieldCheck, C.faint, 13.dp)
                 Txt("End-to-end encrypted between this phone and your server.", 11.5.sp, C.faint)
             }
         }
     }
 }
+
+/** Where the Windows app is. */
+private const val GET_IRIS = "https://github.com/Joji228/IRIS-Intelligent-Reasoning-Initiative-System#readme"
 
 private val PaddingValues14 = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 13.dp)
 

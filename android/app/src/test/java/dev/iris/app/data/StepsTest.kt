@@ -65,4 +65,14 @@ class StepsTest {
         assertTrue(repeatedBelow(note, Message("2", "t", "assistant", rounds = listOf(Round(tools = listOf(ToolStep("s", "check_task")))))))
         assertFalse(repeatedBelow(note, Message("2", "t", "assistant")))
     }
+
+    @Test
+    fun whatWasLearnedIsSaidInItsOwnWords() {
+        fun memory(args: String, said: String) = ToolStep(id = "1", name = "memory", arguments = args, status = "done", summary = said, changeId = "c")
+        assertEquals("learned" to "Likes tea", learned(memory("""{"action":"add","content":"Likes tea"}""", "Saved to USER.md: “Likes…”")))
+        assertEquals("forgot" to "Likes “green” tea", learned(memory("""{"action":"remove","old":"tea"}""", "Removed from USER.md: “Likes “green” tea”")))
+        assertEquals("learned" to "x", learned(memory("{\"act", "Saved to MEMORY.md: “x”")))
+        val good = memory("{}", "")
+        assertEquals(1, memories(listOf(Round(tools = listOf(good, good.copy(status = "error"), good.copy(changeId = null), good.copy(name = "x"))))).size)
+    }
 }

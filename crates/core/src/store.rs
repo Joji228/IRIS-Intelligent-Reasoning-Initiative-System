@@ -9,10 +9,11 @@ use std::{path::Path, sync::Mutex};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::{
-    Agent, AgentPatch, ChatPreview, Device, Message, MessageResult, MessageRole, MessageStatus, NewAgent,
+    Agent, AgentPatch, Change, ChatPreview, Device, Message, MessageResult, MessageRole, MessageStatus, NewAgent,
     Problem, Thread, ToolLogEntry, new_id, now_ms,
 };
 
+pub use rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
 
 /// Schema migrations, applied in order; `PRAGMA user_version` records progress.
@@ -197,10 +198,30 @@ r#"
 r#"
     ALTER TABLE messages ADD COLUMN resumes INTEGER NOT NULL DEFAULT 0;
     CREATE TABLE engine_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"#,
+// v17: what agents changed, so it can be undone.
+r#"
+    CREATE TABLE changes (
+        id         TEXT PRIMARY KEY,
+        kind       TEXT NOT NULL,
+        agent_id   TEXT NOT NULL,
+        thread_id  TEXT NOT NULL DEFAULT '',
+        message_id TEXT NOT NULL DEFAULT '',
+        call_id    TEXT NOT NULL DEFAULT '',
+        title      TEXT NOT NULL,
+        before     TEXT NOT NULL,
+        after      TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        undone_at  INTEGER
+    );
+    CREATE INDEX changes_by_time ON changes(created_at);
 "#];
 
+/// The schema version this build works with.
+pub const SCHEMA: i64 = MIGRATIONS.len() as i64;
+
 pub struct Store {
-    conn: Mutex<Connection>,
+    pub(crate) conn: Mutex<Connection>,
 }
 
 /// A reply without its code blocks and visual cards (or just the card's name, if that is all).
@@ -250,7 +271,7 @@ impl Store {
         Ok(Self { conn: Mutex::new(conn) })
     }
 
-    fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    pub(crate) fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let conn = self.conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         f(&conn)
     }
@@ -677,6 +698,54 @@ impl Store {
         })
     }
 
+    /// Whatever made problems of this kind is over.
+    pub fn resolve_problem_kind(&self, kind: &str) -> Result<usize> {
+        self.with(|c| c.execute("UPDATE problems SET resolved_at = ?2 WHERE kind = ?1 AND resolved_at IS NULL", params![kind, now_ms()]))
+    }
+
+    // ---- changes that can be undone ---------------------------------------
+
+    pub fn add_change(&self, c: &Change) -> Result<()> {
+        self.with(|db| {
+            db.execute(
+                &format!("INSERT INTO changes ({CHANGE_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"),
+                params![
+                    c.id, c.kind, c.agent_id, c.thread_id, c.message_id, c.call_id, c.title, c.before, c.after, c.created_at, c.undone_at
+                ],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn get_change(&self, id: &str) -> Result<Option<Change>> {
+        self.with(|c| c.query_row(&format!("SELECT {CHANGE_COLS} FROM changes WHERE id = ?1"), [id], change_from_row).optional())
+    }
+
+    /// The latest changes, newest first; of one kind, or of all.
+    pub fn list_changes(&self, kind: Option<&str>, limit: u32) -> Result<Vec<Change>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {CHANGE_COLS} FROM changes WHERE ?1 IS NULL OR kind = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2"
+            ))?;
+            let rows = stmt.query_map(params![kind, limit], change_from_row)?.collect::<Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+    }
+
+    /// Records that a change was undone (`Some`) or made again (`None`), and what is there now.
+    pub fn set_change_undone(&self, id: &str, undone_at: Option<i64>, after: &str) -> Result<()> {
+        self.with(|c| c.execute("UPDATE changes SET undone_at = ?2, after = ?3 WHERE id = ?1", params![id, undone_at, after])).map(|_| ())
+    }
+
+    /// Forgets changes too old to undo (memory stays: it says where a memory came from).
+    pub fn prune_changes(&self, before_ms: i64) -> Result<usize> {
+        self.with(|c| c.execute("DELETE FROM changes WHERE created_at < ?1 AND kind != 'memory'", [before_ms]))
+    }
+
+    pub fn delete_change(&self, id: &str) -> Result<()> {
+        self.with(|c| c.execute("DELETE FROM changes WHERE id = ?1", [id])).map(|_| ())
+    }
+
     /// Changes what a message says (the user edited it); its files stay.
     pub fn set_content(&self, id: &str, content: &str) -> Result<Option<Message>> {
         self.with(|c| c.execute("UPDATE messages SET content = ?2 WHERE id = ?1", params![id, content]))?;
@@ -1035,6 +1104,24 @@ fn thread_from_row(r: &Row) -> Result<Thread> {
     })
 }
 
+const CHANGE_COLS: &str = "id, kind, agent_id, thread_id, message_id, call_id, title, before, after, created_at, undone_at";
+
+fn change_from_row(r: &Row) -> Result<Change> {
+    Ok(Change {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        agent_id: r.get(2)?,
+        thread_id: r.get(3)?,
+        message_id: r.get(4)?,
+        call_id: r.get(5)?,
+        title: r.get(6)?,
+        before: r.get(7)?,
+        after: r.get(8)?,
+        created_at: r.get(9)?,
+        undone_at: r.get(10)?,
+    })
+}
+
 const PROBLEM_COLS: &str =
     "id, kind, agent_id, thread_id, message_id, routine_id, title, detail, created_at, resolved_at";
 
@@ -1221,6 +1308,8 @@ mod tests {
                 output: "12:00".into(),
                 approval_id: None,
                 auto_approved: None,
+                change_id: None,
+                undone: false,
                 started_at: 1,
                 finished_at: Some(2),
             }],

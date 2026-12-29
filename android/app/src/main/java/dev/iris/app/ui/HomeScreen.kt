@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +48,7 @@ import dev.iris.app.data.IrisViewModel
 import dev.iris.app.link.LinkState
 import dev.iris.app.data.MAX_AGENTS
 import dev.iris.app.data.plain
+import dev.iris.app.data.Push
 import dev.iris.app.data.Screen
 import java.util.Calendar
 
@@ -56,6 +59,9 @@ fun HomeScreen(vm: IrisViewModel) {
     val approvals = vm.pendingApprovals
     val main = agents.firstOrNull { it.role == "main" }
     val others = agents.filter { it.role != "main" }
+    // Nothing was ever asked here.
+    val fresh = vm.previewsLoaded && vm.previews.isEmpty() && vm.running.isEmpty()
+    val askAboutPush by Push.undecided.collectAsState()
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = 40.dp)) {
         item("bar") {
@@ -70,7 +76,7 @@ fun HomeScreen(vm: IrisViewModel) {
         item("head") {
             Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 4.dp)) {
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Txt(greeting(), 28.sp, C.text, FontWeight.SemiBold)
+                    Txt(greeting() + (vm.setup.name.takeIf { it.isNotEmpty() }?.let { ", $it" } ?: ""), 28.sp, C.text, FontWeight.SemiBold, Modifier.weight(1f, fill = false))
                     BasicText(".", style = TextStyle(brush = C.rainbowBrush, fontSize = 28.sp, fontWeight = FontWeight.SemiBold))
                 }
                 val busy = agents.filter { vm.isWorking(it.id) && !vm.isWaiting(it.id) }.map { it.name }
@@ -83,6 +89,7 @@ fun HomeScreen(vm: IrisViewModel) {
                     busy.isNotEmpty() -> if (busy.size > 2) "${busy.size} agents are working" else "${busy.joinToString(" and ")} ${if (busy.size == 1) "is" else "are"} working"
                     news > 0 -> if (news == 1) "1 agent has something new" else "$news agents have something new"
                     vm.linkState == LinkState.Offline || vm.linkState == LinkState.ServerOffline -> "As you left it"
+                    fresh && vm.aiReady -> "What should we start with?"
                     else -> "Everything is quiet"
                 }
                 Txt(summary, 14.sp, if (approvals.isNotEmpty() || asking > 0) C.warn else C.muted, modifier = Modifier.padding(top = 4.dp))
@@ -127,6 +134,10 @@ fun HomeScreen(vm: IrisViewModel) {
                 }
             }
         }
+
+        if (!vm.aiReady) item("no-ai") { NoAiCard(main?.name ?: "Iris", Modifier.animateItem()) }
+        else if (fresh && main != null) item("starters") { Box(Modifier.animateItem()) { Starters(vm, main) } }
+        else if (askAboutPush) item("push") { NotificationsOffer(vm, Modifier.animateItem()) }
 
         item("chats-title") { SectionTitle("Chats", C.faint) }
         if (main != null) {

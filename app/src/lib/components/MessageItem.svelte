@@ -6,13 +6,14 @@
   import { app } from '../app.svelte';
   import { voice } from '../voice.svelte';
   import { formatTokens } from '../format';
-  import { UPDATE_PREFIX, fromEngine, planOf, saidEarlier } from '../steps';
+  import { UPDATE_PREFIX, fromEngine, memories, planOf, saidEarlier } from '../steps';
   import { clockTime } from '../time';
   import { tip } from '../tooltip';
   import type { Agent, Message } from '../types';
   import AgentAvatar from './AgentAvatar.svelte';
   import Details from './Details.svelte';
   import EditMessage from './EditMessage.svelte';
+  import LearnedCard from './LearnedCard.svelte';
   import Markdown from './Markdown.svelte';
   import PlanCard from './PlanCard.svelte';
   import QuestionCard from './QuestionCard.svelte';
@@ -294,6 +295,10 @@
         {/if}
       {/each}
       {/if}
+
+      {#each memories(rounds) as step (step.id)}
+        <LearnedCard {step} name={agent?.name ?? 'Iris'} live={streaming} />
+      {/each}
 
       {#if idle}
         <div class="flex items-center gap-2.5 py-1 text-[14px]"><AgentAvatar {agent} size={26} working /><span class="shimmer font-medium">{agent ? app.statusLine(agent.id) : 'Thinking…'}</span></div>

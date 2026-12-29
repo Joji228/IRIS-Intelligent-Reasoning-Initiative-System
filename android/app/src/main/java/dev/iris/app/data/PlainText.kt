@@ -45,6 +45,9 @@ fun textArg(arguments: String, key: String): String = runCatching {
     (irisJson.parseToJsonElement(arguments.ifEmpty { "{}" }).jsonObject[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
 }.getOrNull().orEmpty()
 
+/** The note before a morning brief (the engine's brief::NAME). */
+fun isBrief(trigger: String) = trigger.startsWith("[Routine: Morning brief]")
+
 /** What a finished reply's notification says; null when it deserves none. [trigger]: the message it answers. */
 fun replyAlert(name: String, m: Message, trigger: String = ""): AlertText? {
     // Work Iris handed to another agent stays quiet: she reports it herself.
@@ -54,8 +57,15 @@ fun replyAlert(name: String, m: Message, trigger: String = ""): AlertText? {
     questionOf(m)?.let { return AlertText("$name has a question", plain(it, 180)) }
     // The answer, not its remarks between steps (like the engine's previews).
     val answer = m.rounds.firstOrNull { it.content.isNotBlank() && it.tools.isEmpty() }?.content ?: m.content
-    return AlertText("$name is done", plain(answer, 180).ifEmpty { "Open the chat to see it." })
+    return AlertText(if (isBrief(trigger)) "Your morning brief" else "$name is done", plain(answer, 180).ifEmpty { "Open the chat to see it." })
 }
 
 fun approvalAlert(name: String, a: PendingApproval) =
     AlertText("$name needs your OK", plain(textArg(a.arguments, "purpose").ifEmpty { a.summary }, 180))
+
+/** What was held back in the quiet hours, as one notification. */
+fun heldAlert(held: List<AlertText>): AlertText? {
+    if (held.size < 2) return held.firstOrNull()
+    val lines = held.takeLast(4).map { "${it.title}: ${plain(it.body, 60)}" } + listOfNotNull("and ${held.size - 4} more".takeIf { held.size > 4 })
+    return AlertText("${held.size} things came in while it was quiet", lines.joinToString("\n"))
+}

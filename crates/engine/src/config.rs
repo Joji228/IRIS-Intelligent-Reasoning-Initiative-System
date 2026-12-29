@@ -17,6 +17,10 @@ const DEFAULT_CONFIG: &str = r#"# I.R.I.S. engine configuration
 # Address the API listens on. The IRIS_ADDR environment variable overrides it.
 addr = "0.0.0.0:7700"
 
+# The guided setup in the app; it sets this to true at the end.
+[setup]
+done = false
+
 # Any OpenAI-compatible provider works. The API key can come from:
 #   api_key      = "sk-..."              (inline; avoid if this file is shared)
 #   api_key_env  = "DEEPSEEK_API_KEY"    (environment variable)
@@ -60,6 +64,51 @@ pub struct Config {
     pub link: crate::link::LinkConfig,
     #[serde(default)]
     pub update: UpdateConfig,
+    #[serde(default)]
+    pub backup: crate::backup::BackupConfig,
+    #[serde(default)]
+    pub quiet: crate::quiet::QuietConfig,
+    #[serde(default)]
+    pub setup: crate::setup::SetupConfig,
+}
+
+/// Saves `[setup]`.
+pub fn set_setup(dir: &Path, setup: &crate::setup::SetupConfig) -> Result<()> {
+    let path = config_path(dir);
+    let mut doc = read_doc(&path)?;
+    if !doc.contains_key("setup") {
+        doc["setup"] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    doc["setup"]["done"] = toml_edit::value(setup.done);
+    doc["setup"]["tips"] = toml_edit::value(setup.tips);
+    doc["setup"]["name"] = toml_edit::value(&setup.name);
+    write_doc(&path, &doc)
+}
+
+/// Saves `[quiet]`.
+pub fn set_quiet(dir: &Path, quiet: &crate::quiet::QuietConfig) -> Result<()> {
+    let path = config_path(dir);
+    let mut doc = read_doc(&path)?;
+    if !doc.contains_key("quiet") {
+        doc["quiet"] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    doc["quiet"]["on"] = toml_edit::value(quiet.on);
+    doc["quiet"]["from"] = toml_edit::value(&quiet.from);
+    doc["quiet"]["to"] = toml_edit::value(&quiet.to);
+    doc["quiet"]["approvals"] = toml_edit::value(quiet.approvals);
+    write_doc(&path, &doc)
+}
+
+/// Saves `[backup]`.
+pub fn set_backup(dir: &Path, backup: &crate::backup::BackupConfig) -> Result<()> {
+    let path = config_path(dir);
+    let mut doc = read_doc(&path)?;
+    if !doc.contains_key("backup") {
+        doc["backup"] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    doc["backup"]["keep"] = toml_edit::value(&backup.keep);
+    doc["backup"]["copy_to"] = toml_edit::value(&backup.copy_to);
+    write_doc(&path, &doc)
 }
 
 /// `[update]` in iris.toml: whether the engine looks on GitHub for new versions by itself.

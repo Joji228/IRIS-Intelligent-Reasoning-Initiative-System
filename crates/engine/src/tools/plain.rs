@@ -28,6 +28,8 @@ pub fn doing(call: &ToolCall) -> String {
         "browser_login" => format!("Signing in with the {} account", s("account")),
         "install_app" => format!("Installing {}", s("id")),
         "uninstall_app" => format!("Removing {}", s("id")),
+        "mail_send" => "Sending a mail".into(),
+        "calendar_change" => "Changing the calendar".into(),
         "dismiss_agent" => format!("Saying goodbye to {}", s("agent")),
         "change_setting" => format!("Changing {} to “{}”", s("setting").replace('_', " "), s("value")),
         "code_apply" => "Testing the change".into(),

@@ -4,11 +4,15 @@ import type {
   Agent,
   Attachment,
   Balance,
+  Brief,
+  GoogleStatus,
+  Quiet,
+  SetupState,
   Routine,
   VaultAccount,
   DefaultModel,
   Fallback,
-  MemoryText,
+  MemoryPage,
   ResponseStyle,
   Device,
   Limits,
@@ -36,7 +40,7 @@ import type {
   Pairing,
   QueuedMessage,
   ChatPreview,
-  Problem, UsageDaily, Compaction
+  Problem, UsageDaily, Compaction, Backup, BackupStatus, Change
 } from './types';
 import type { LinkConnection, LinkResponse } from './link';
 
@@ -119,7 +123,12 @@ export class IrisApi {
   }
 
   status = () =>
-    this.req<{ running: RunInfo[]; online?: boolean; queues?: Record<string, QueuedMessage[]> }>('GET', '/v1/status');
+    this.req<{ running: RunInfo[]; online?: boolean; queues?: Record<string, QueuedMessage[]>; backups_chosen?: boolean; setup?: SetupState }>('GET', '/v1/status');
+  putSetup = (s: { done?: boolean; tips?: boolean; name?: string; auto?: 'off' | 'careful' | 'full'; keep?: 'week' | 'month' | 'year' }) =>
+    this.req<SetupState>('PUT', '/v1/setup', s);
+  /** Tries an AI provider; it is saved, and used by every agent, only if it answers. */
+  setupConnect = (p: { id: string; name: string; base_url: string; models: string[]; api_key: string }) =>
+    this.req<{ model: string }>('POST', '/v1/setup/connect', p);
   removeQueued = (threadId: string, id: string) => this.req<null>('DELETE', `/v1/threads/${threadId}/queue/${id}`);
   /** Sends a queued message next, stopping the reply in progress. */
   steerQueued = (threadId: string, id: string) => this.req<null>('POST', `/v1/threads/${threadId}/queue/${id}/steer`);
@@ -169,15 +178,33 @@ export class IrisApi {
   message = (id: string) => this.req<Message>('GET', `/v1/messages/${id}`);
   clearChat = (agentId: string) => this.req<ThreadDetail>('POST', `/v1/agents/${agentId}/chat/clear`);
   compactChat = (agentId: string) => this.req<ThreadDetail>('POST', `/v1/agents/${agentId}/chat/compact`);
-  agentMemory = (agentId: string) => this.req<MemoryText>('GET', `/v1/agents/${agentId}/memory`);
-  putAgentMemory = (agentId: string, text: string) =>
-    this.req<MemoryText>('PUT', `/v1/agents/${agentId}/memory`, { text });
-  userMemory = () => this.req<MemoryText>('GET', '/v1/memory/user');
-  putUserMemory = (text: string) => this.req<MemoryText>('PUT', '/v1/memory/user', { text });
+  /** `target`: "user" (about the user, shared by all agents) or an agent's id. */
+  memoryPage = (target: string) => this.req<MemoryPage>('GET', `/v1/memory/${target}/entries`);
+  /** Rewords `old`; forgets it if `now` is empty; adds `now` if `old` is empty. */
+  editMemory = (target: string, old: string, now: string) => this.req<MemoryPage>('POST', `/v1/memory/${target}/entries`, { old, new: now });
+  clearForgotten = () => this.req<void>('DELETE', '/v1/memory/forgotten');
   recentThreads = (limit = 20) => this.req<Thread[]>('GET', `/v1/threads?limit=${limit}`);
   previews = () => this.req<ChatPreview[]>('GET', '/v1/previews');
 
   // Problems inbox
+  quiet = () => this.req<Quiet>('GET', '/v1/quiet');
+  putQuiet = (q: Pick<Quiet, 'on' | 'from' | 'to' | 'approvals'>) => this.req<Quiet>('PUT', '/v1/quiet', q);
+  google = () => this.req<GoogleStatus>('GET', '/v1/google');
+  putGoogleApp = (client_id: string, client_secret: string) => this.req<GoogleStatus>('PUT', '/v1/google/app', { client_id, client_secret });
+  startGoogle = (wants: Pick<GoogleStatus, 'mail' | 'calendar' | 'send' | 'change'>) => this.req<{ url: string }>('POST', '/v1/google/start', wants);
+  finishGoogle = (address: string) => this.req<GoogleStatus>('POST', '/v1/google/finish', { address });
+  checkGoogle = () => this.req<GoogleStatus>('POST', '/v1/google/check');
+  disconnectGoogle = () => this.req<{ revoked: boolean }>('DELETE', '/v1/google');
+  brief = () => this.req<Brief>('GET', '/v1/brief');
+  putBrief = (b: Pick<Brief, 'on' | 'at' | 'days'>) => this.req<Brief>('PUT', '/v1/brief', b);
+  backups = () => this.req<BackupStatus>('GET', '/v1/backups');
+  makeBackup = () => this.req<BackupStatus>('POST', '/v1/backups');
+  putBackupSettings = (s: { keep?: BackupStatus['keep']; copy_to?: string }) => this.req<BackupStatus>('PUT', '/v1/backups/settings', s);
+  /** Puts a backup back; answers with the one made of how things were. */
+  restoreBackup = (id: string) => this.req<Backup>('POST', `/v1/backups/${id}/restore`);
+  changes = () => this.req<Change[]>('GET', '/v1/changes');
+  /** Undoes a change (`redo`: makes it again). 409 when it was changed again since, unless `force`. */
+  undo = (id: string, redo = false, force = false) => this.req<Change>('POST', `/v1/changes/${id}/undo`, { redo, force });
   problems = () => this.req<Problem[]>('GET', '/v1/problems');
   retryProblem = (id: string) => this.req<void>('POST', `/v1/problems/${id}/retry`);
   dismissProblem = (id: string) => this.req<void>('POST', `/v1/problems/${id}/dismiss`);

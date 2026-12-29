@@ -98,6 +98,14 @@ pub struct AppState {
     pub queues: Arc<Mutex<HashMap<String, Vec<crate::queue::Queued>>>>,
     /// Connected MCP servers (see `mcp.rs`).
     pub mcp: Arc<crate::mcp::Hub>,
+    /// Gmail and Google Calendar (see `google.rs`).
+    pub google: Arc<crate::google::Google>,
+    /// Daily backups (see `backup.rs`).
+    pub backups: Arc<crate::backup::Backups>,
+    /// When notifications are held back (see `quiet.rs`).
+    pub quiet: Arc<RwLock<crate::quiet::QuietConfig>>,
+    /// The guided setup (see `setup.rs`).
+    pub setup: Arc<RwLock<crate::setup::SetupConfig>>,
 }
 
 impl AppState {
@@ -243,7 +251,7 @@ impl AppState {
         Ok(())
     }
 
-    fn reload_providers(&self) -> anyhow::Result<()> {
+    pub fn reload_providers(&self) -> anyhow::Result<()> {
         let cfg = config::load(&self.data_dir)?;
         *self.providers.write().unwrap() = Providers::from_config(&cfg.providers);
         self.emit(Event::ProvidersChanged);
@@ -428,11 +436,17 @@ pub fn router(state: AppState) -> Router {
         .route("/agents/{id}/chat/compact", post(compact_chat))
         .route("/agents/{id}/memory", get(get_agent_memory).put(put_agent_memory))
         .route("/memory/user", get(get_user_memory).put(put_user_memory))
+        .route("/memory/{target}/entries", get(memory_entries).post(edit_memory))
+        .route("/memory/forgotten", delete(clear_forgotten))
         .route("/vault", get(list_vault).post(add_account))
         .route("/vault/{id}", axum::routing::patch(edit_account).delete(delete_account))
         .route("/routines", get(list_routines).post(create_routine))
         .route("/routines/{id}", axum::routing::patch(patch_routine).delete(delete_routine))
         .route("/routines/{id}/run", post(run_routine))
+        .route("/brief", get(get_brief).put(put_brief))
+        .route("/quiet", get(get_quiet).put(put_quiet))
+        .route("/setup", axum::routing::put(put_setup))
+        .route("/setup/connect", post(setup_connect))
         .route("/threads", get(recent_threads))
         .route("/previews", get(chat_previews))
         .route("/problems", get(list_problems))
@@ -464,6 +478,11 @@ pub fn router(state: AppState) -> Router {
         .route("/search", get(search_chats))
         .route("/skills", get(list_skills))
         .route("/skills/{name}", axum::routing::put(put_skill).delete(delete_skill))
+        .route("/google", get(get_google).delete(disconnect_google))
+        .route("/google/app", axum::routing::put(put_google_app))
+        .route("/google/start", post(start_google))
+        .route("/google/finish", post(finish_google))
+        .route("/google/check", post(check_google))
         .route("/mcp", get(list_mcp))
         .route("/mcp/refresh", post(refresh_mcp))
         .route("/mcp/{name}", axum::routing::put(put_mcp).delete(delete_mcp))
@@ -473,6 +492,11 @@ pub fn router(state: AppState) -> Router {
         .route("/update", get(get_update))
         .route("/update/install", post(post_update_install))
         .route("/update/settings", axum::routing::put(put_update_settings))
+        .route("/backups", get(get_backups).post(make_backup))
+        .route("/backups/settings", axum::routing::put(put_backup_settings))
+        .route("/backups/{id}/restore", post(restore_backup))
+        .route("/changes", get(list_changes))
+        .route("/changes/{id}/undo", post(undo_change))
         .route("/link", get(get_link).put(put_link))
         .route("/link/pair", post(new_pairing))
         .route("/link/login", axum::routing::put(put_link_login).delete(delete_link_login))
@@ -593,6 +617,11 @@ async fn status(State(st): State<AppState>) -> Json<serde_json::Value> {
         .collect();
     Json(json!({
         "running": running,
+        // Whether the user has chosen how long backups are kept (the apps ask once).
+        "backups_chosen": crate::backup::asked(&st),
+        "setup": *st.setup.read().unwrap(),
+        // Whether agents have an AI to ask (the phone says so when not; a key is entered elsewhere).
+        "ai_ready": crate::setup::ai_ready(&st),
         "online": st.online.load(std::sync::atomic::Ordering::Relaxed),
         "queues": crate::queue::all(&st),
     }))
@@ -1080,6 +1109,11 @@ async fn retry_problem(State(st): State<AppState>, Path(id): Path<String>) -> Ap
         "routine" => {
             run_routine(State(st.clone()), Path(p.routine_id.clone())).await?;
         }
+        // (Doing it resolves the problem, or replaces it with why it failed again.)
+        "backup" => {
+            crate::backup::run(&st, crate::backup::Kind::Manual).await.map_err(ApiError::bad_request)?;
+            return Ok(StatusCode::ACCEPTED);
+        }
         _ => {
             let last = st.store.last_message(&p.thread_id)?;
             if last.as_ref().map(|m| m.id.as_str()) != Some(p.message_id.as_str()) {
@@ -1091,6 +1125,67 @@ async fn retry_problem(State(st): State<AppState>, Path(id): Path<String>) -> Ap
     st.store.resolve_problems(Some(&id))?;
     st.emit(Event::ProblemsChanged);
     Ok(StatusCode::ACCEPTED)
+}
+
+// ---- backups and undo ----
+
+async fn get_backups(State(st): State<AppState>) -> ApiResult<Json<crate::backup::Status>> {
+    // (Opens every backup for its details: off the async threads.)
+    Ok(Json(tokio::task::spawn_blocking(move || crate::backup::status(&st)).await?))
+}
+
+async fn make_backup(State(st): State<AppState>) -> ApiResult<Json<crate::backup::Status>> {
+    crate::backup::run(&st, crate::backup::Kind::Manual).await.map_err(ApiError::bad_request)?;
+    get_backups(State(st)).await
+}
+
+#[derive(Deserialize)]
+struct BackupSettings {
+    keep: Option<String>,
+    copy_to: Option<String>,
+}
+
+async fn put_backup_settings(
+    State(st): State<AppState>,
+    Json(body): Json<BackupSettings>,
+) -> ApiResult<Json<crate::backup::Status>> {
+    crate::backup::set_config(&st, body.keep, body.copy_to).map_err(ApiError::bad_request)?;
+    get_backups(State(st)).await
+}
+
+/// Puts a backup back. Answers with the backup made of how things were.
+async fn restore_backup(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<crate::backup::Backup>> {
+    // On its own task: it must finish even if the app that asked goes away.
+    let done = tokio::spawn(async move { crate::backup::restore(&st, &id).await }).await?;
+    Ok(Json(done.map_err(ApiError::bad_request)?))
+}
+
+async fn list_changes(State(st): State<AppState>) -> Json<Vec<crate::undo::Listed>> {
+    Json(crate::undo::list(&st))
+}
+
+#[derive(Deserialize, Default)]
+struct UndoRequest {
+    /// Make the change again instead.
+    #[serde(default)]
+    redo: bool,
+    /// Also if it was changed again since.
+    #[serde(default)]
+    force: bool,
+}
+
+/// Undoes a change. 409: it was changed again since; ask the user, then send `force`.
+async fn undo_change(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UndoRequest>,
+) -> ApiResult<Json<crate::undo::Listed>> {
+    let done = tokio::spawn(async move { crate::undo::run(&st, &id, body.redo, body.force).await }).await?;
+    match done {
+        Ok(change) => Ok(Json(change.into())),
+        Err(crate::undo::Fail::Changed(why)) => Err(ApiError::conflict(why)),
+        Err(crate::undo::Fail::No(why)) => Err(ApiError::bad_request(why)),
+    }
 }
 
 /// Each agent's latest chat line, for the chat list.
@@ -1347,7 +1442,7 @@ async fn patch_routine(
         r.name = name.chars().take(60).collect();
     }
     if let Some(kind) = p.kind {
-        if !matches!(kind.as_str(), "prompt" | "command" | "heartbeat") {
+        if (kind == crate::brief::KIND) != (r.kind == crate::brief::KIND) || !matches!(kind.as_str(), "prompt" | "command" | "heartbeat" | crate::brief::KIND) {
             return Err(ApiError::bad_request("kind must be prompt, command or heartbeat"));
         }
         r.kind = kind;
@@ -1388,8 +1483,33 @@ async fn delete_routine(State(st): State<AppState>, Path(id): Path<String>) -> A
 /// Runs a routine right away (its schedule carries on as before).
 async fn run_routine(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
     let r = st.store.get_routine(&id)?.ok_or_else(|| ApiError::not_found("routine"))?;
-    tokio::spawn(async move { crate::routines::fire(&st, r).await });
+    tokio::spawn(async move { crate::routines::fire(&st, r, true).await });
     Ok(StatusCode::ACCEPTED)
+}
+
+async fn get_brief(State(st): State<AppState>) -> Json<crate::brief::BriefState> {
+    Json(crate::brief::state(&st))
+}
+
+async fn put_brief(State(st): State<AppState>, Json(s): Json<crate::brief::BriefSetting>) -> ApiResult<Json<crate::brief::BriefState>> {
+    Ok(Json(crate::brief::set(&st, s).map_err(ApiError::bad_request)?))
+}
+
+async fn get_quiet(State(st): State<AppState>) -> Json<crate::quiet::Quiet> {
+    Json(crate::quiet::state(&st))
+}
+
+async fn put_quiet(State(st): State<AppState>, Json(c): Json<crate::quiet::QuietConfig>) -> ApiResult<Json<crate::quiet::Quiet>> {
+    Ok(Json(crate::quiet::set(&st, c).map_err(ApiError::bad_request)?))
+}
+
+async fn put_setup(State(st): State<AppState>, Json(u): Json<crate::setup::Update>) -> ApiResult<Json<crate::setup::SetupConfig>> {
+    Ok(Json(crate::setup::set(&st, u).map_err(ApiError::bad_request)?))
+}
+
+/// Tries an AI provider with a key; saves it and uses it only when it answers.
+async fn setup_connect(State(st): State<AppState>, Json(c): Json<crate::setup::Connect>) -> ApiResult<Json<crate::setup::Connected>> {
+    Ok(Json(crate::setup::connect(&st, c).await.map_err(ApiError::bad_request)?))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1414,7 +1534,7 @@ async fn put_agent_memory(
     if body.text.trim().chars().count() > crate::memory::MEMORY_LIMIT {
         return Err(ApiError::bad_request(format!("memory is limited to {} characters", crate::memory::MEMORY_LIMIT)));
     }
-    crate::memory::write(&crate::memory::memory_path(&st.data_dir, &agent_id), &body.text)?;
+    crate::memory::put_text(&st, &agent_id, &body.text).map_err(ApiError::bad_request)?;
     get_agent_memory(State(st), Path(agent_id)).await
 }
 
@@ -1426,8 +1546,59 @@ async fn put_user_memory(State(st): State<AppState>, Json(body): Json<MemoryText
     if body.text.trim().chars().count() > crate::memory::USER_LIMIT {
         return Err(ApiError::bad_request(format!("this is limited to {} characters", crate::memory::USER_LIMIT)));
     }
-    crate::memory::write(&crate::memory::user_path(&st.data_dir), &body.text)?;
+    crate::memory::put_text(&st, "user", &body.text).map_err(ApiError::bad_request)?;
     Ok(get_user_memory(State(st)).await)
+}
+
+/// A memory as the apps show it: "user" (shared by all agents) or an agent's own.
+#[derive(Serialize)]
+struct MemoryPage {
+    entries: Vec<crate::memory::Entry>,
+    used: usize,
+    limit: usize,
+    /// How many facts are kept from being learned again (all memories together).
+    forgotten: usize,
+    /// The change just made, for Undo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change_id: Option<String>,
+}
+
+fn memory_page(st: &AppState, target: &str, change_id: Option<String>) -> ApiResult<Json<MemoryPage>> {
+    use crate::memory;
+    if target != "user" {
+        st.store.get_agent(target)?.ok_or_else(|| ApiError::not_found("agent"))?;
+    }
+    Ok(Json(MemoryPage {
+        entries: memory::list(&st.store, &st.data_dir, target),
+        used: memory::read(&memory::path_of(&st.data_dir, target)).chars().count(),
+        limit: if target == "user" { memory::USER_LIMIT } else { memory::MEMORY_LIMIT },
+        forgotten: memory::forgotten(&st.data_dir),
+        change_id,
+    }))
+}
+
+async fn memory_entries(State(st): State<AppState>, Path(target): Path<String>) -> ApiResult<Json<MemoryPage>> {
+    memory_page(&st, &target, None)
+}
+
+#[derive(Deserialize)]
+struct MemoryEdit {
+    #[serde(default)]
+    old: String,
+    #[serde(default)]
+    new: String,
+}
+
+async fn edit_memory(State(st): State<AppState>, Path(target): Path<String>, Json(body): Json<MemoryEdit>) -> ApiResult<Json<MemoryPage>> {
+    let _ = memory_page(&st, &target, None)?; // (is there such a memory)
+    let change = crate::memory::edit(&st, &target, &body.old, &body.new).map_err(ApiError::bad_request)?;
+    memory_page(&st, &target, change)
+}
+
+async fn clear_forgotten(State(st): State<AppState>) -> StatusCode {
+    crate::memory::clear_forgotten(&st.data_dir);
+    st.emit(Event::ChangesChanged);
+    StatusCode::NO_CONTENT
 }
 
 #[derive(Serialize)]
@@ -1607,6 +1778,9 @@ struct PostedMessage {
 /// Reserves the thread for a new reply; only one reply runs per thread.
 pub(crate) fn claim_thread(st: &AppState, thread_id: &str, agent_id: &str) -> ApiResult<CancellationToken> {
     let mut runs = st.runs.lock().unwrap();
+    if st.backups.restoring() {
+        return Err(ApiError::conflict("a backup is being put back; try again in a moment"));
+    }
     if runs.contains_key(thread_id) {
         return Err(ApiError::conflict("a reply is already being generated in this thread"));
     }
@@ -1766,11 +1940,16 @@ struct EditMessage {
     content: String,
 }
 
+/// Whether a "user" message is really a note, a routine or a teammate's task.
+pub(crate) fn from_engine(content: &str) -> bool {
+    content.starts_with("[I.R.I.S. ") || content.starts_with(crate::routines::ROUTINE_PREFIX) || content.starts_with("[Task from ")
+}
+
 /// Why the user's message `m` can't be edited: only their latest one can, while the chat still
 /// has it in front of the agent. `after`: what came after it.
 fn edit_refused(m: &Message, after: &[Message], summary_until: i64) -> Option<&'static str> {
     let c = &m.content;
-    if m.role != MessageRole::User || c.starts_with("[I.R.I.S. ") || c.starts_with(crate::routines::ROUTINE_PREFIX) || c.starts_with("[Task from ") {
+    if m.role != MessageRole::User || from_engine(c) {
         Some("only your own messages can be edited")
     } else if after.iter().any(|x| x.role == MessageRole::User) {
         Some("only your latest message can be edited")
@@ -1975,6 +2154,46 @@ async fn search_chats(
 }
 
 /// Connected services (MCP servers): config without secret values, state, tools.
+async fn get_google(State(st): State<AppState>) -> Json<crate::google::Status> {
+    Json(crate::google::status(&st))
+}
+
+#[derive(Deserialize)]
+struct GoogleApp {
+    client_id: String,
+    #[serde(default)]
+    client_secret: String,
+}
+
+async fn put_google_app(State(st): State<AppState>, Json(a): Json<GoogleApp>) -> ApiResult<Json<crate::google::Status>> {
+    Ok(Json(crate::google::set_client(&st, &a.client_id, &a.client_secret).await.map_err(ApiError::bad_request)?))
+}
+
+/// The address of Google's sign-in page, for the app to open in a browser.
+async fn start_google(State(st): State<AppState>, Json(w): Json<crate::google::Wants>) -> ApiResult<Json<serde_json::Value>> {
+    let url = crate::google::start(&st, w).await.map_err(ApiError::bad_request)?;
+    Ok(Json(serde_json::json!({ "url": url })))
+}
+
+#[derive(Deserialize)]
+struct GoogleReturn {
+    address: String,
+}
+
+async fn finish_google(State(st): State<AppState>, Json(r): Json<GoogleReturn>) -> ApiResult<Json<crate::google::Status>> {
+    Ok(Json(crate::google::finish(&st, &r.address, true).await.map_err(ApiError::bad_request)?))
+}
+
+async fn check_google(State(st): State<AppState>) -> Json<crate::google::Status> {
+    Json(crate::google::check(&st).await)
+}
+
+/// `revoked`: whether Google confirmed that the permission is taken back.
+async fn disconnect_google(State(st): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
+    let revoked = crate::google::disconnect(&st).await.map_err(ApiError::bad_request)?;
+    Ok(Json(serde_json::json!({ "revoked": revoked })))
+}
+
 async fn list_mcp(State(st): State<AppState>) -> Json<Vec<crate::mcp::ServerStatus>> {
     Json(st.mcp.status(&st.data_dir).await)
 }

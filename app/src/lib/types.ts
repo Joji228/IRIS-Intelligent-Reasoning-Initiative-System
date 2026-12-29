@@ -93,6 +93,9 @@ export interface ToolStep {
   approval_id?: string;
   /** Why auto mode ran it without asking. */
   auto_approved?: string;
+  /** The change it made, when that can be undone; and whether the user did. */
+  change_id?: string;
+  undone?: boolean;
   started_at: number;
   finished_at: number | null;
 }
@@ -191,16 +194,32 @@ export interface SearchStatus {
   active: 'deepseek' | 'tavily' | 'duckduckgo';
 }
 
-/** A memory file's text (MEMORY.md / USER.md) and its size cap. */
-export interface MemoryText {
+/** Something remembered, and where it came from. */
+export interface MemoryEntry {
   text: string;
+  /** null: saved before I.R.I.S. kept track. */
+  at: number | null;
+  /** Who saved it ('' if the user wrote it), and in which message. */
+  agent_id: string;
+  thread_id: string;
+  message_id: string;
+  /** The user wrote or reworded it. */
+  edited: boolean;
+}
+
+export interface MemoryPage {
+  entries: MemoryEntry[];
+  used: number;
   limit: number;
+  /** Facts agents can't save again by themselves. */
+  forgotten: number;
+  change_id?: string;
 }
 
 /** A failed reply or routine in the problems inbox. */
 export interface Problem {
   id: string;
-  kind: 'reply' | 'routine';
+  kind: 'reply' | 'routine' | 'backup';
   agent_id: string;
   thread_id: string;
   message_id: string;
@@ -209,6 +228,46 @@ export interface Problem {
   detail: string;
   created_at: number;
   resolved_at: number | null;
+}
+
+/** A backup on the server (Settings → Backups & undo). */
+export interface Backup {
+  id: string;
+  kind: 'auto' | 'manual' | 'safety' | 'upgrade';
+  created_at: number;
+  bytes: number;
+  version: string;
+  agents: number;
+  messages: number;
+  /** On the server's own disk / in the second folder. */
+  here: boolean;
+  copied: boolean;
+}
+
+export interface BackupStatus {
+  keep: 'week' | 'month' | 'year' | 'off';
+  /** The user has been asked how long to keep them. */
+  chosen: boolean;
+  copy_to: string;
+  running: boolean;
+  error: string;
+  copy_error: string;
+  next: number | null;
+  bytes: number;
+  free: number | null;
+  list: Backup[];
+}
+
+/** Something an agent changed that can be undone. */
+export interface Change {
+  id: string;
+  kind: 'file' | 'memory' | 'skill' | 'setting' | 'routine';
+  agent_id: string;
+  thread_id: string;
+  message_id: string;
+  title: string;
+  created_at: number;
+  undone: boolean;
 }
 
 /** An agent's latest chat line, for the chat list. */
@@ -324,7 +383,8 @@ export interface Routine {
   agent_id: string;
   name: string;
   schedule: string;
-  kind: 'prompt' | 'command' | 'heartbeat';
+  /** ("brief": the morning brief, which has its own card.) */
+  kind: 'prompt' | 'command' | 'heartbeat' | 'brief';
   body: string;
   notify: 'failure' | 'always';
   enabled: boolean;
@@ -332,6 +392,40 @@ export interface Routine {
   last_run: number | null;
   last_result: string;
   created_at: number;
+}
+
+/** When notifications are held back (the server's hours; each app holds back its own). */
+export interface Quiet {
+  on: boolean;
+  /** "22:00", by the server's clock. */
+  from: string;
+  to: string;
+  /** Approvals come through all the same. */
+  approvals: boolean;
+  active: boolean;
+  /** When the current quiet hours end. */
+  until: number | null;
+  /** The server's clock, minutes from UTC. */
+  offset: number;
+}
+
+/** The guided setup of a new install, and the suggestions on Home after it. */
+export interface SetupState {
+  done: boolean;
+  tips: boolean;
+  /** What the user wants to be called ("" = not said). */
+  name: string;
+}
+
+/** The morning brief (Settings → Routines). */
+export interface Brief {
+  on: boolean;
+  at: string;
+  days: 'daily' | 'weekdays';
+  routine_id: string | null;
+  next_run: number | null;
+  last_run: number | null;
+  last_result: string;
 }
 
 /** A file attached to a message (stored by the engine). */
@@ -381,6 +475,20 @@ export interface Pairing {
   url: string;
 }
 
+/** Gmail and Google Calendar (the engine's google.rs); never a secret or a token. */
+export interface GoogleStatus {
+  /** The user's own Google app is entered. */
+  ready: boolean;
+  connected: boolean;
+  email: string;
+  mail: boolean;
+  calendar: boolean;
+  send: boolean;
+  change: boolean;
+  since: number | null;
+  problem: string;
+}
+
 /** Abilities every agent has without a toggle (matches the engine's BUILT_IN). */
 export const BUILT_IN_ABILITIES = 'web search and pages, a browser, date and time, routines, the team (talking to other agents and Iris), models and settings';
 
@@ -404,7 +512,7 @@ export const ABILITY_GROUPS = [
   {
     id: 'connections',
     name: 'Connections',
-    description: 'Tools from services connected in Settings → Web & services (MCP servers).',
+    description: 'Your Gmail and Google Calendar, and the services connected in Settings → Web & services.',
     tools: ['mcp'],
     asks: true,
   },
@@ -476,6 +584,11 @@ export type IrisEvent =
   | { type: 'link_changed'; connected: boolean }
   | { type: 'queue_changed'; thread_id: string; queue: QueuedMessage[] }
   | { type: 'device_added'; name: string }
+  | { type: 'backups_changed' }
+  | { type: 'quiet_changed'; quiet: Quiet }
+  | { type: 'google_changed' }
+  | { type: 'setup_changed'; setup: SetupState }
+  | { type: 'changes_changed' }
   | { type: 'lagged'; missed: number };
 
 /** A file on a release (`IRIS-Setup-x64-v….exe` or `IRIS-Android-v….apk`). */

@@ -154,6 +154,7 @@ private fun StepLine(vm: IrisViewModel, messageId: String, step: ToolStep, start
                 Txt(stepTitle(step), 13.5.sp, C.muted, maxLines = 1, modifier = if (note.isEmpty()) Modifier.weight(1f) else Modifier)
                 if (note.isNotEmpty()) Txt(note, 13.sp, C.faint, maxLines = 1, modifier = Modifier.weight(1f))
             }
+            if (step.undone) Txt("undone", 12.sp, C.faint)
             val fin = step.finishedAt
             if (fin != null && step.startedAt > 0 && fin - step.startedAt > 950) Txt(took(fin - step.startedAt), 11.sp, C.faint)
         }
@@ -161,6 +162,7 @@ private fun StepLine(vm: IrisViewModel, messageId: String, step: ToolStep, start
             Column(Modifier.padding(start = 2.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val input = remember(step.arguments) { askedFor(step.arguments) }
                 if (input.isNotBlank()) CodeBox((if (step.name == "run_command") "› " else "") + input, 200)
+                step.changeId?.let { UndoButton(vm, it, step.undone) }
                 step.autoApproved?.let { Txt("Ran without asking: $it", 12.sp, C.faint, lineHeight = 16.sp) }
                 if (step.output.isNotBlank()) CodeBox(step.output, 280)
                 if (step.output.contains(NOT_SHOWN)) Box(Modifier.heightIn(min = 40.dp).press { vm.loadWhole(messageId) }.padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {

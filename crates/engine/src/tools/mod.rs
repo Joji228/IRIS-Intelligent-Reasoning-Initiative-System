@@ -174,8 +174,8 @@ pub const TOOLSETS: &[Toolset] = &[
     Toolset {
         id: "mcp",
         name: "Connections",
-        description: "Tools from services you connect in Settings → Web & services (MCP servers). Anything that isn't \
-                      read-only asks you first, unless you trusted it.",
+        description: "Gmail, Google Calendar and the services you connect in Settings → Web & services. Anything that isn't \
+                      read-only asks you first, unless you trusted it (sending mail and changing events always ask).",
         // Decided per tool (see `mcp::Hub::needs_approval`).
         needs_approval: false,
     },
@@ -270,7 +270,7 @@ pub fn toolset_of(function: &str) -> Option<&'static str> {
         f if SYSTEM_FUNCTIONS.contains(&f) => "system",
         f if BROWSER_FUNCTIONS.contains(&f) => "browser",
         f if ROUTINE_FUNCTIONS.contains(&f) => "routines",
-        f if f.starts_with(MCP_PREFIX) => "mcp",
+        f if f.starts_with(MCP_PREFIX) || crate::google::FUNCTIONS.contains(&f) => "mcp",
         f if crate::develop::FUNCTIONS.contains(&f) => "dev",
         _ => return None,
     })
@@ -279,6 +279,10 @@ pub fn toolset_of(function: &str) -> Option<&'static str> {
 pub fn needs_approval(function: &str) -> bool {
     // Removing an agent deletes its conversations: always ask.
     if function == "dismiss_agent" {
+        return true;
+    }
+    // A mail sent or an event changed in the user's name: always ask.
+    if crate::google::needs_approval(function) {
         return true;
     }
     // Looking at, or stopping, a background command the user already approved.
@@ -325,7 +329,8 @@ pub fn specs_for(enabled: &[String]) -> Vec<ToolSpec> {
                 "action": { "type": "string", "enum": ["add", "replace", "remove"] },
                 "target": { "type": "string", "enum": ["memory", "user"] },
                 "content": { "type": "string", "description": "The note (for add / replace). One short line." },
-                "old": { "type": "string", "description": "Part of the existing note (for replace / remove)." }
+                "old": { "type": "string", "description": "Part of the existing note (for replace / remove)." },
+                "user_asked": { "type": "boolean", "description": "true only if the user's latest message asks to forget this, or to remember it." }
             },
             "required": ["action", "target"]
         }),
@@ -726,6 +731,7 @@ pub fn specs_for(enabled: &[String]) -> Vec<ToolSpec> {
              fallback: use switch_model. Values: style = balanced|concise|analyst|witty|teacher|professional; \
              style_custom = free text; reasoning_default and agent_reasoning = off|low|medium|high|max|auto \
              (agent: default); *_token_limit = number, 0 = none; search_provider = auto|duckduckgo|tavily|deepseek; \
+             morning_brief = off, or when it comes: 08:00 or weekdays 08:00; quiet_hours (no notifications) = off or 22:00-08:00; \
              remote_access = on|off; agent_auto and default_auto (new agents) = off|auto|full; agent_add_tool / agent_remove_tool = a \
              toolset id (web_search, web_fetch, get_time, files, shell, team, routines, browser, system, models, \
              settings); revoke_device = device name; remove_provider = provider id. `agent` = the agent's name \
@@ -817,6 +823,15 @@ pub fn describe(call: &ToolCall) -> String {
             let server = parts.next().unwrap_or_default();
             format!("{server}: {}", parts.next().unwrap_or_default().replace('_', " "))
         }
+        "mail_search" => "Looking through the mail".into(),
+        "mail_read" => "Reading a mail".into(),
+        "mail_send" => format!("Send a mail to {}", s("to")),
+        "calendar_events" => "Looking at the calendar".into(),
+        "calendar_change" => match (s("action").as_str(), s("title")) {
+            ("delete", _) => "Delete a calendar event".into(),
+            ("update", _) => "Change a calendar event".into(),
+            (_, title) => format!("Add “{title}” to the calendar"),
+        },
         "search_chats" => format!("Searching past chats for “{}”", s("query")),
         "about_iris" => "Looking it up in the I.R.I.S. guide".into(),
         "code_status" => "Checking the source repo".into(),

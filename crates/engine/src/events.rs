@@ -73,6 +73,19 @@ pub enum Event {
     LinkChanged { connected: bool },
     /// Messages waiting in a busy chat changed (the whole queue, in order).
     QueueChanged { thread_id: String, queue: Vec<crate::queue::Queued> },
+    /// A backup was made, is being made, or its settings changed; refetch `/v1/backups`.
+    BackupsChanged,
+    /// Something an agent changed was recorded or undone; refetch `/v1/changes`.
+    ChangesChanged,
+    /// Quiet hours began, ended or were changed: notifications are held back meanwhile.
+    QuietChanged { quiet: crate::quiet::Quiet },
+    /// The guided setup was finished or started over, or its suggestions were closed.
+    SetupChanged { setup: crate::setup::SetupConfig },
+    /// Google was connected, disconnected or has a problem (refetch `/v1/google`).
+    GoogleChanged,
+    /// Everything may be different (a backup was put back): clients load it all again.
+    /// (The same word a client gets when it was too slow; every version knows it.)
+    Lagged { missed: u64 },
     /// A phone or browser paired or signed in through the link.
     DeviceAdded { name: String },
 }

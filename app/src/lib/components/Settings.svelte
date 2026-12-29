@@ -3,10 +3,12 @@
   import { busy } from '../press';
   import {
     Activity,
+    ArchiveRestore,
     Sparkles,
     ChevronLeft,
     ChevronRight,
     Mic,
+    Bell,
     BookOpen,
     Briefcase,
     CalendarClock,
@@ -41,7 +43,6 @@
   } from '@lucide/svelte';
   import { untrack } from 'svelte';
   import { renderSVG } from 'uqr';
-  import { alerts } from '../alerts.svelte';
   import { app, type SettingsTab } from '../app.svelte';
   import { modelName, modelVersion } from '../format';
   import { noteOf, stepTitle } from '../steps';
@@ -50,6 +51,7 @@
   import { type Device, type UpdateStatus, type LinkStatus, type Pairing, type Limits, type Provider, type ResponseStyle, type Routine, type SearchStatus, type Skill, type McpServer, type VaultAccount, type ToolLogEntry } from '../types';
   import AgentAvatar from './AgentAvatar.svelte';
   import VoiceSettings from './VoiceSettings.svelte';
+  import BackupSettings from './BackupSettings.svelte';
   import EffortSlider from './EffortSlider.svelte';
   import Fold from './Fold.svelte';
   import Markdown from './Markdown.svelte';
@@ -57,6 +59,11 @@
   import Modal from './Modal.svelte';
   import Select from './Select.svelte';
   import SettingRow from './SettingRow.svelte';
+  import BriefCard from './BriefCard.svelte';
+  import { knownProviders } from '../providers';
+  import GoogleSettings from './GoogleSettings.svelte';
+  import MemoryList from './MemoryList.svelte';
+  import NotificationSettings from './NotificationSettings.svelte';
   import Switch from './Switch.svelte';
   import UsageBar from './UsageBar.svelte';
 
@@ -71,6 +78,7 @@
         { id: 'appearance', label: 'Look & chat', icon: Palette, sections: ['appearance'] },
         { id: 'responses', label: 'Personality & memory', icon: MessageSquareText, sections: ['responses'] },
         { id: 'voice', label: 'Voice & calls', icon: Mic, sections: ['voice'] },
+        { id: 'notifications', label: 'Notifications', icon: Bell, sections: ['notifications'] },
       ],
     },
     {
@@ -88,6 +96,7 @@
       pages: [
         { id: 'limits', label: 'Usage & limits', icon: Gauge, sections: ['limits'] },
         { id: 'remote', label: 'Devices & remote access', icon: Smartphone, sections: ['remote', 'devices'] },
+        { id: 'backups', label: 'Backups & undo', icon: ArchiveRestore, sections: ['backups'] },
         { id: 'about', label: 'About & updates', icon: Info, sections: ['about'] },
       ],
     },
@@ -244,30 +253,8 @@
     }
   }
 
-  // What every agent knows about the user (USER.md).
-  let userMemory = $state('');
-  let savedUserMemory = $state('');
-  let userLimit = $state(2000);
-  async function loadUserMemory() {
-    if (!app.api) return;
-    try {
-      const m = await app.api.userMemory();
-      userMemory = savedUserMemory = m.text;
-      userLimit = m.limit;
-    } catch (e) {
-      app.error(e);
-    }
-  }
-  async function saveUserMemory() {
-    if (!app.api) return;
-    try {
-      const m = await app.api.putUserMemory(userMemory);
-      userMemory = savedUserMemory = m.text;
-      app.toast('Saved what your agents know about you');
-    } catch (e) {
-      app.error(e);
-    }
-  }
+  // Whose memory is shown: what all agents know about the user, or one agent's own notes.
+  let memoryOf = $state('user');
 
   /** A style counts as soon as it is picked; words typed below wait for their own Save. */
   async function pickStyle(preset: ResponseStyle['preset']) {
@@ -481,7 +468,7 @@
   async function loadRoutines() {
     if (!app.api) return;
     try {
-      routines = await app.api.routines();
+      routines = (await app.api.routines()).filter((r) => r.kind !== 'brief');
     } catch (e) {
       app.error(e);
     }
@@ -636,16 +623,8 @@
 
   // Providers people commonly use; all speak the OpenAI chat API.
   const presets = [
-    { id: 'deepseek', name: 'DeepSeek', base_url: 'https://api.deepseek.com', default_model: 'deepseek-flash' },
-    { id: 'openai', name: 'OpenAI', base_url: 'https://api.openai.com/v1', default_model: 'gpt-5-mini' },
-    { id: 'anthropic', name: 'Anthropic (Claude)', base_url: 'https://api.anthropic.com/v1', default_model: 'claude-haiku-5-5' },
-    { id: 'gemini', name: 'Google Gemini', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai', default_model: 'gemini-2.5-flash' },
-    { id: 'openrouter', name: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', default_model: 'openrouter/auto' },
+    ...knownProviders.map((p) => ({ id: p.id, name: p.label?.replace(/ \(many.*/, '') ?? p.name, base_url: p.base_url, default_model: p.models[0] })),
     { id: 'groq', name: 'Groq', base_url: 'https://api.groq.com/openai/v1', default_model: 'llama-3.3-70b-versatile' },
-    { id: 'mistral', name: 'Mistral', base_url: 'https://api.mistral.ai/v1', default_model: 'mistral-small-latest' },
-    { id: 'xai', name: 'xAI (Grok)', base_url: 'https://api.x.ai/v1', default_model: 'grok-3-mini' },
-    { id: 'together', name: 'Together AI', base_url: 'https://api.together.xyz/v1', default_model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo' },
-    { id: 'ollama', name: 'Ollama (local)', base_url: 'http://localhost:11434/v1', default_model: 'llama3.2' },
     { id: 'lmstudio', name: 'LM Studio (local)', base_url: 'http://localhost:1234/v1', default_model: 'local-model' },
     { id: 'custom', name: 'Custom (OpenAI-compatible)', base_url: '', default_model: '' },
   ];
@@ -852,7 +831,6 @@
     if (shows('approvals')) void loadAutoDefault();
     if (shows('responses')) {
       void loadStyle();
-      void loadUserMemory();
     }
     if (shows('search')) void loadSearch();
     if (shows('limits')) void loadLimits();
@@ -1174,20 +1152,22 @@
           </div>
         {/if}
 
-        <h3 class="mt-8 text-[15px] font-semibold">What your agents know about you</h3>
+        <h3 class="mt-8 text-[15px] font-semibold">What your agents remember</h3>
         <p class="mb-3 text-[12.5px] text-faint">
-          Shared by all of them and kept across chats. They add to it themselves; you can edit it.
+          Kept across chats and read before every reply. Agents add to it themselves and show it in the chat; what you make them forget stays forgotten. The chats themselves keep their text.
         </p>
-        <textarea
-          class="input min-h-32 resize-y font-mono text-[12.5px] leading-relaxed"
-          maxlength={userLimit}
-          bind:value={userMemory}
-          placeholder="- Lives in Lisbon, Portugal; prefers °C and euros"
-        ></textarea>
-        <div class="mt-1.5 flex min-h-9 items-start justify-between gap-3">
-          <span class="text-[11.5px] text-faint tabular-nums">{userMemory.trim().length} of {userLimit} characters</span>
-          {#if userMemory.trim() !== savedUserMemory.trim()}<button class="btn-primary mt-1.5" use:busy={saveUserMemory}>Save</button>{/if}
+        <div class="mb-3 flex flex-wrap gap-1.5" role="tablist" aria-label="Whose memory">
+          {#each [{ id: 'user', name: 'About you' }, ...app.agents] as a (a.id)}
+            <button role="tab" aria-selected={memoryOf === a.id} class="rounded-full border px-3 py-1 text-[12.5px] transition {memoryOf === a.id ? 'border-accent/60 bg-accent-soft text-text' : 'border-line text-muted hover:bg-hover'}" onclick={() => (memoryOf = a.id)}>{a.name}</button>
+          {/each}
         </div>
+        {#key memoryOf}
+          <MemoryList
+            target={memoryOf}
+            empty={memoryOf === 'user' ? 'Nothing yet. All your agents share what is here.' : `Nothing yet. ${app.agent(memoryOf)?.name} notes here what will matter later, for itself.`}
+            placeholder={memoryOf === 'user' ? 'Lives in Lisbon, prefers °C and euros' : 'Orders go out on Tuesdays'}
+          />
+        {/key}
       {:else if tab === 'skills'}
         <div class="mb-4 flex items-start justify-between gap-4">
           <div>
@@ -1251,11 +1231,12 @@
           {/each}
         </div>
       {:else if tab === 'connections'}
+        <GoogleSettings />
         <div class="mb-4 flex items-start justify-between gap-4">
           <div>
             <h3 class="text-[15px] font-semibold">Connected services</h3>
             <p class="text-[12.5px] text-faint">
-              GitHub, Gmail, a database, your notes… through MCP servers. Anything that changes things asks you first.
+              GitHub, a database, your notes… through MCP servers. Anything that changes things asks you first.
             </p>
           </div>
           <div class="flex shrink-0 gap-2">
@@ -1451,6 +1432,8 @@
             <button class="btn-outline shrink-0 whitespace-nowrap" onclick={newRoutine}><Plus size={14} /> New routine</button>
           {/if}
         </div>
+
+        {#if !rtForm}<BriefCard {when} />{/if}
 
         {#if rtForm}
           <div class="mb-6 space-y-4 rounded-2xl border border-line-strong bg-surface p-5">
@@ -1868,6 +1851,8 @@
         </div>
       {:else if tab === 'voice'}
         <VoiceSettings />
+      {:else if tab === 'notifications'}
+        <NotificationSettings />
       {:else if tab === 'appearance'}
         <h3 class="mb-3 text-[15px] font-semibold">Chat</h3>
         <div class="rows">
@@ -1877,16 +1862,6 @@
           >
             <Switch on={app.fullThinking} label="Show full thinking" onclick={() => app.setFullThinking(!app.fullThinking)} />
           </SettingRow>
-          {#if alerts.supported}
-            <SettingRow
-              title="Notifications"
-              hint={alerts.permission === 'denied'
-                ? 'Your browser blocks them. Click the icon left of the web address, allow notifications, then switch this on.'
-                : 'When an agent is done or needs your OK while you do something else. I.R.I.S. has to be open in a tab.'}
-            >
-              <Switch on={alerts.on} label="Notifications" onclick={() => (alerts.on ? alerts.turnOff() : void alerts.turnOn())} />
-            </SettingRow>
-          {/if}
         </div>
         <h3 class="mt-7 mb-3 text-[15px] font-semibold">Look</h3>
         <div class="rows">
@@ -1906,6 +1881,8 @@
           </SettingRow>
         </div>
         <p class="hint">These count for this {app.api?.link ? 'browser' : 'app'} only.</p>
+      {:else if tab === 'backups'}
+        <BackupSettings />
       {:else if tab === 'about'}
         <div class="flex items-center gap-4">
           <img src="/iris.png" alt="" class="h-14 w-14 rounded-2xl" />
@@ -1985,6 +1962,13 @@
         {:else}
           <p class="mt-2 text-[13px] text-faint">Update information isn't available from this engine yet.</p>
         {/if}
+
+        <h3 class="mt-7 mb-3 text-[15px] font-semibold">Guided setup</h3>
+        <div class="rows">
+          <SettingRow title="Go through it again" hint="Your name, the AI, what agents may do on their own, and backups. Your chats and agents stay.">
+            <button class="btn-outline shrink-0" onclick={() => { app.modal = null; app.setupOpen = true; }}>Open</button>
+          </SettingRow>
+        </div>
       {/if}
       </section>
       {/each}

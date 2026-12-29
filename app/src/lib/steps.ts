@@ -23,6 +23,20 @@ export function planOf(rounds: Round[]): PlanStep[] | null {
   }
 }
 
+/** What an agent saved to its memory, or took out, for the card under its reply. */
+export function learned(step: ToolStep): { verb: 'learned' | 'forgot'; text: string } {
+  let args: { action?: unknown; content?: unknown } = {};
+  try {
+    args = JSON.parse(step.arguments) as typeof args;
+  } catch {
+    /* the summary says it too */
+  }
+  const said = /“(.*)”/s.exec(step.summary ?? '')?.[1] ?? '';
+  return args.action === 'remove' ? { verb: 'forgot', text: said } : { verb: 'learned', text: String(args.content ?? said).trim() };
+}
+/** The steps of a reply that changed a memory. */
+export const memories = (rounds: Round[]) => rounds.flatMap((r) => r.tools).filter((t) => t.name === 'memory' && t.status === 'done' && !!t.change_id);
+
 /** Rounds before the last that are an answer, not a remark between steps: no tools, only text. */
 export const saidEarlier = (rounds: Round[]) => rounds.filter((r) => r.content.trim() && !r.tools.length);
 

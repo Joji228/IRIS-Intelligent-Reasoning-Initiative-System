@@ -28,7 +28,7 @@ pub fn next_run(schedule: &str, now: chrono::DateTime<Local>) -> Result<Option<i
     let s = schedule.trim().to_lowercase();
     let words: Vec<&str> = s.split_whitespace().collect();
     let time = |t: &str| NaiveTime::parse_from_str(t, "%H:%M").map_err(|_| format!("“{t}” isn't a time like 08:00"));
-    let at = |date: NaiveDate, t: NaiveTime| Local.from_local_datetime(&date.and_time(t)).earliest().map(|d| d.timestamp_millis());
+    let at = |date: NaiveDate, t: NaiveTime| crate::quiet::at(date, t).map(|d| d.timestamp_millis());
     match words.as_slice() {
         ["every", n] => {
             let (num, unit) = n.split_at(n.find(|c: char| !c.is_ascii_digit()).unwrap_or(n.len()));
@@ -139,6 +139,7 @@ pub async fn run_forever(st: AppState) {
     sweep_finished(&st);
     loop {
         tokio::time::sleep(Duration::from_secs(20)).await;
+        crate::quiet::tick(&st);
         let now = iris_core::now_ms();
         let due: Vec<Routine> = st
             .store
@@ -161,19 +162,22 @@ pub async fn run_forever(st: AppState) {
             let st = st.clone();
             tokio::spawn(async move {
                 let id = r.id.clone();
-                let _ = tokio::spawn(async move { fire(&st, r).await }).await;
+                let _ = tokio::spawn(async move { fire(&st, r, false).await }).await;
                 RUNNING.lock().unwrap().retain(|x| *x != id);
             });
         }
     }
 }
 
-/// Runs one routine now and schedules its next run.
-pub async fn fire(st: &AppState, mut r: Routine) {
+/// Runs one routine now and schedules its next run. `asked`: the user pressed Run now.
+pub async fn fire(st: &AppState, mut r: Routine, asked: bool) {
     let Ok(Some(agent)) = st.store.get_agent(&r.agent_id) else { return };
     let Ok(thread) = st.store.chat_thread(&agent.id, &agent.name) else { return };
     if st.is_thread_running(&thread.id) {
         return; // busy: try again at the next check
+    }
+    if r.kind == crate::brief::KIND {
+        return fire_brief(st, r, asked).await;
     }
     info!("routine “{}” for {}", r.name, agent.name);
     let wake = match r.kind.as_str() {
@@ -258,6 +262,28 @@ pub async fn fire(st: &AppState, mut r: Routine) {
             }
         }
     }
+}
+
+/// The morning brief writes its own message (see `brief.rs`).
+async fn fire_brief(st: &AppState, r: Routine, asked: bool) {
+    let now = iris_core::now_ms();
+    let result = if asked || r.next_run.is_none_or(|due| crate::brief::still_morning(due, now)) {
+        let Some(result) = crate::brief::run(st, &r, asked).await else { return };
+        result
+    } else {
+        "skipped: the server was off that morning".into()
+    };
+    // Read again: the user may have changed or removed it while it was being written.
+    let Ok(Some(mut r)) = st.store.get_routine(&r.id) else { return };
+    if !result.starts_with("skipped") {
+        r.last_run = Some(now);
+    }
+    r.last_result = result;
+    if r.enabled {
+        r.next_run = next_run(&r.schedule, Local::now()).ok().flatten();
+    }
+    let _ = st.store.save_routine(&r);
+    st.emit(Event::RoutinesChanged);
 }
 
 /// What an agent answers when a heartbeat finds nothing to report.
@@ -418,6 +444,8 @@ mod tests {
         assert_eq!(at("daily 18:30").as_deref(), Some("Mon 18:30"));
         assert_eq!(at("weekly sat 09:00").as_deref(), Some("Sat 09:00"));
         assert_eq!(at("weekends 09:00").as_deref(), Some("Sat 09:00"));
+        // A time the clocks jump over still comes, that same day.
+        assert_eq!(at("daily 03:30").as_deref(), Some("Tue 03:30"));
         assert_eq!(at("once 2026-11-01 08:00"), None, "past one-offs never fire");
         assert!(next_run("every 1m", now).is_err());
         assert!(next_run("sometimes", now).is_err());

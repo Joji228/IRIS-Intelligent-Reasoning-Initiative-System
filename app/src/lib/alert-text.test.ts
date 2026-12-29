@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allClear, approvalAlert, replyAlert } from './alert-text.ts';
+import { allClear, approvalAlert, heldAlert, replyAlert } from './alert-text.ts';
 import { splitDetails } from './details.ts';
 import { plain } from './text.ts';
 
@@ -25,6 +25,16 @@ test('which replies notify', () => {
   assert.deepEqual(replyAlert('Atlas', reply('', { rounds: asks('Which site?') })), { title: 'Atlas has a question', body: 'Which site?' });
   assert.deepEqual(replyAlert('Atlas', reply('', { status: 'error', error: 'No credit' })), { title: "Atlas couldn't finish", body: 'No credit' });
   assert.ok(!allClear('HEARTBEAT_OK but the disk is full'));
+});
+
+test('the morning brief and what was held back', () => {
+  assert.equal(replyAlert('Iris', reply('Two things'), '[Routine: Morning brief] Facts')?.title, 'Your morning brief');
+  assert.equal(heldAlert([]), null);
+  const one = { title: 'Atlas is done', body: 'It works' };
+  assert.deepEqual(heldAlert([one]), one);
+  const many = heldAlert([1, 2, 3, 4, 5].map((n) => ({ title: `Agent ${n}`, body: 'x' })))!;
+  assert.equal(many.title, '5 things came in while it was quiet');
+  assert.equal(many.body, 'Agent 2: x\nAgent 3: x\nAgent 4: x\nAgent 5: x\nand 1 more');
 });
 
 test('an approval says what it is for', () => {

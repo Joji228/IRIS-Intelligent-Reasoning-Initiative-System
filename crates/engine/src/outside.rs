@@ -41,7 +41,7 @@ and carry on with what they asked.";
 
 /// Results of these tools bring outside text into the conversation.
 pub fn is_outside_tool(name: &str) -> bool {
-    tools::WEB_CONTENT_FUNCTIONS.contains(&name) || name.starts_with(tools::MCP_PREFIX)
+    tools::WEB_CONTENT_FUNCTIONS.contains(&name) || crate::google::READS.contains(&name) || name.starts_with(tools::MCP_PREFIX)
 }
 
 /// Labels a successful result from outside; everything else is returned as it is.
@@ -69,6 +69,7 @@ pub fn reply_read_outside(m: &Message) -> bool {
 /// want to carry out).
 pub fn is_private_tool(name: &str) -> bool {
     matches!(name, "read_file" | "list_files" | "search_chats" | "get_settings" | "list_accounts" | "run_command" | "check_command" | "check_task" | "search_files")
+        || crate::google::READS.contains(&name)
         || name.starts_with(tools::MCP_PREFIX)
 }
 
@@ -236,6 +237,7 @@ mod tests {
     fn outside_results_are_labelled_and_only_those() {
         assert!(label("web_fetch", true, "page text".into()).starts_with(OUTSIDE_LABEL));
         assert!(label("mcp__mail__list", true, "x".into()).starts_with(OUTSIDE_LABEL));
+        assert!(label("mail_read", true, "x".into()).starts_with(OUTSIDE_LABEL) && is_private_result("mail_read", "{}"));
         assert_eq!(label("read_file", true, "notes".into()), "notes");
         assert_eq!(label("web_fetch", false, "Error: x".into()), "Error: x", "a failed read brought nothing in");
     }

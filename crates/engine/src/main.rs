@@ -4,6 +4,8 @@ mod api;
 mod attachments;
 mod auth;
 mod autoapprove;
+mod backup;
+mod brief;
 mod browser;
 mod chat;
 mod compact;
@@ -11,6 +13,7 @@ mod config;
 mod design;
 mod develop;
 mod events;
+mod google;
 mod guide;
 mod jobs;
 mod link;
@@ -22,12 +25,15 @@ mod providers;
 mod recall;
 mod problems;
 mod queue;
+mod quiet;
+mod setup;
 mod routines;
 mod settings;
 mod skills;
 mod system;
 mod team;
 mod tools;
+mod undo;
 mod update;
 mod usage;
 mod voice;
@@ -175,6 +181,7 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("cannot listen on {addr} (is I.R.I.S. already running?)"))?;
 
+    backup::before_upgrade(&data_dir);
     let store = Arc::new(Store::open(&data_dir.join("iris.db")).context("opening database")?);
 
     let providers = Providers::from_config(&cfg.providers);
@@ -226,6 +233,10 @@ async fn main() -> Result<()> {
         link,
         queues: Arc::default(),
         mcp: Arc::default(),
+        google: Arc::default(),
+        backups: Arc::new(backup::Backups::new(cfg.backup.clone())),
+        quiet: Arc::new(RwLock::new(cfg.quiet.clone())),
+        setup: Arc::new(RwLock::new(cfg.setup.clone())),
     };
     // The Developer agent (once), and an update that was installing when the engine restarted.
     develop::seed_developer(&state);
@@ -256,6 +267,7 @@ async fn main() -> Result<()> {
     tokio::spawn(link::run_forever(state.clone()));
     tokio::spawn(problems::run_forever(state.clone()));
     tokio::spawn(update::run_forever(state.clone()));
+    tokio::spawn(backup::run_forever(state.clone()));
 
     info!("listening on {addr}");
     axum::serve(listener, api::router(state))

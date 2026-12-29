@@ -1,12 +1,7 @@
 package dev.iris.app.ui
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,11 +24,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import dev.iris.app.data.IrisViewModel
 import dev.iris.app.data.Problem
 import dev.iris.app.data.Push
 import dev.iris.app.data.PushPrefs
+import dev.iris.app.data.Screen
 import dev.iris.app.link.LinkState
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.animation.AnimatedVisibility
@@ -55,7 +50,7 @@ fun ProblemsPage(vm: IrisViewModel, back: () -> Unit) {
                 Column(Modifier.fillMaxWidth().padding(top = 60.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Lucide.CircleCheck, C.success, 30.dp)
                     Txt("Nothing needs a look", 15.sp, C.text, FontWeight.Medium)
-                    Txt("Failed replies and routines show up here, with a way to try again.", 13.sp, C.faint)
+                    Txt("Failed replies, routines and backups show up here, with a way to try again.", 13.sp, C.faint)
                 }
             }
         }
@@ -79,8 +74,13 @@ private fun ProblemCard(vm: IrisViewModel, p: Problem) {
                     Txt(relativeTime(p.createdAt), 11.5.sp, C.faint, modifier = Modifier.padding(start = 8.dp))
                 }
                 Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(if (p.kind == "routine") Lucide.Calendar else Lucide.MessageText, C.faint, 12.dp)
-                    Txt("${if (p.kind == "routine") "Routine" else "Reply"} · ${agent?.name ?: "removed agent"}", 12.sp, C.faint, maxLines = 1)
+                    val (icon, what) = when (p.kind) {
+                        "backup" -> Lucide.Archive to "Backup"
+                        "routine" -> Lucide.Calendar to "Routine · ${agent?.name ?: "removed agent"}"
+                        else -> Lucide.MessageText to "Reply · ${agent?.name ?: "removed agent"}"
+                    }
+                    Icon(icon, C.faint, 12.dp)
+                    Txt(what, 12.sp, C.faint, maxLines = 1)
                 }
             }
         }
@@ -92,8 +92,9 @@ private fun ProblemCard(vm: IrisViewModel, p: Problem) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             var busy by remember { mutableStateOf(false) }
-            Button("Retry", { busy = true; vm.retryProblem(p) }, icon = Lucide.RotateCcw, primary = false, enabled = agent != null, busy = busy)
-            if (agent != null) Button("Open chat", { vm.openAgent(agent.id) }, icon = Lucide.MessageText, primary = false)
+            Button("Retry", { busy = true; vm.retryProblem(p) }, icon = Lucide.RotateCcw, primary = false, enabled = agent != null || p.kind == "backup", busy = busy)
+            if (p.kind == "backup") Button("Settings", { vm.open(Screen.Settings("backups")) }, primary = false)
+            else if (agent != null) Button("Open chat", { vm.openAgent(agent.id) }, icon = Lucide.MessageText, primary = false)
             Box(Modifier.weight(1f))
             IconButton(Lucide.X, { vm.dismissProblem(p.id) }, C.faint, 16.dp)
         }
@@ -118,14 +119,7 @@ fun NotificationsPage(vm: IrisViewModel, back: () -> Unit) {
         onPauseOrDispose {}
     }
 
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) Push.enable(context) else vm.showToast("Notifications are blocked for I.R.I.S. in Android's settings")
-    }
-    fun turnOn() {
-        val needs = Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        if (needs) permission.launch(Manifest.permission.POST_NOTIFICATIONS) else Push.enable(context)
-    }
+    val turnOn = rememberTurnOnPush(vm)
 
     Page("Notifications", back) {
         item {
@@ -190,6 +184,7 @@ fun NotificationsPage(vm: IrisViewModel, back: () -> Unit) {
                 }
             }
         }
+        item { QuietCard(vm) }
         item {
             val p = prefs
             Card {
@@ -202,7 +197,7 @@ fun NotificationsPage(vm: IrisViewModel, back: () -> Unit) {
                     Divider()
                     SwitchRow("Approvals", "A step waits for your OK.", p.approvals, { put(p.copy(approvals = it)) })
                     Divider()
-                    SwitchRow("Problems", "A reply or routine failed.", p.problems, { put(p.copy(problems = it)) })
+                    SwitchRow("Problems", "A reply, routine or backup failed.", p.problems, { put(p.copy(problems = it)) })
                 }
             }
         }

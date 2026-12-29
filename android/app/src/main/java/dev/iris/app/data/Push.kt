@@ -26,6 +26,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonPrimitive
@@ -43,6 +45,9 @@ object Push {
 
     /** The app is on screen. */
     val foreground = MutableStateFlow(false)
+
+    /** The user has never said whether they want them on this phone: Home asks once. */
+    val undecided = MutableStateFlow(false)
 
     /** A voice call is on: the app keeps its own link open, so the background one steps aside (no notification for every reply). */
     val inCall = MutableStateFlow(false)
@@ -62,17 +67,20 @@ object Push {
             p.getBoolean("replies", true), p.getBoolean("questions", true), p.getBoolean("approvals", true), p.getBoolean("problems", true),
         )
         enabled.value = p.getBoolean(KEY_ON, false)
+        undecided.value = !p.contains(KEY_ON)
         if (enabled.value) start(context)
     }
 
     fun enable(context: Context) {
         prefs(context).edit().putBoolean(KEY_ON, true).apply()
+        undecided.value = false
         enabled.value = true
         start(context)
     }
 
     fun disable(context: Context) {
         prefs(context).edit().putBoolean(KEY_ON, false).apply()
+        undecided.value = false
         enabled.value = false
         context.stopService(Intent(context, LinkService::class.java))
     }
@@ -83,6 +91,51 @@ object Push {
             .putBoolean("replies", next.replies).putBoolean("questions", next.questions)
             .putBoolean("approvals", next.approvals).putBoolean("problems", next.problems)
             .apply()
+    }
+
+    // ---- quiet hours -------------------------------------------------------------------
+
+    /** The server's quiet hours, as last heard. */
+    @Volatile var quiet = Quiet()
+
+    /** A notification held back until they end. */
+    @Serializable
+    internal data class Held(val channel: String, val title: String, val body: String, val tag: String, val agentId: String? = null)
+
+    private const val KEY_HELD = "held"
+    private val isQuiet get() = quiet.active && System.currentTimeMillis() < (quiet.until ?: 0)
+
+    // (Kept on disk: Android may restart the service in the middle of the night.)
+    private fun held(context: Context): List<Held> =
+        prefs(context).getString(KEY_HELD, null)?.let { runCatching { irisJson.decodeFromString<List<Held>>(it) }.getOrNull() }.orEmpty()
+
+    /** The app is open: the user sees what came in there. */
+    fun clearHeld(context: Context) = prefs(context).edit().remove(KEY_HELD).apply()
+
+    /** Shows a notification, or keeps it for after the quiet hours. [through]: comes even then. */
+    @Synchronized
+    fun offer(context: Context, channel: String, title: String, body: String, tag: String, agentId: String?, through: Boolean = false) {
+        if (!isQuiet || through) return show(context, channel, title, body, tag, agentId)
+        val list = held(context).filter { it.tag != tag }.takeLast(49) + Held(channel, title, body, tag, agentId)
+        prefs(context).edit().putString(KEY_HELD, irisJson.encodeToString(list)).apply()
+    }
+
+    /** An approval was answered elsewhere: it needn't be told any more. */
+    @Synchronized
+    fun unhold(context: Context, tag: String) {
+        val list = held(context)
+        if (list.any { it.tag == tag }) prefs(context).edit().putString(KEY_HELD, irisJson.encodeToString(list.filter { it.tag != tag })).apply()
+    }
+
+    /** After the quiet hours: what was held back, as one notification. */
+    @Synchronized
+    fun deliverHeld(context: Context) {
+        if (isQuiet) return
+        val list = held(context).ifEmpty { return }
+        clearHeld(context)
+        val alert = heldAlert(list.map { AlertText(it.title, it.body) }) ?: return
+        // Opens that agent's chat if they all are about one, else the app.
+        show(context, list.singleOrNull()?.channel ?: "replies", alert.title, alert.body, "held", list.map { it.agentId }.distinct().singleOrNull())
     }
 
     /** The background service is alive (shown in Settings). */
@@ -247,7 +300,7 @@ class LinkService : Service() {
             pingEvery = 55_000,
             times = LinkTimes(longestRetry = 60_000),
             // Not every word of every reply: each one would wake the phone for nothing.
-            only = listOf("approval_requested", "message_completed", "problems_changed", "agent_updated"),
+            only = listOf("approval_requested", "message_completed", "problems_changed", "agent_updated", "quiet_changed", "approval_resolved"),
         )
         stopWatching = watchNetwork(this) { l.nudge(moved = true) }
         link = l
@@ -268,9 +321,16 @@ class LinkService : Service() {
 
     /** After every (re)connect: the agents' names, which problems are old news. */
     private suspend fun refresh(l: LinkConnection) {
+        // First, so that what is told below already keeps to them. (None on an older server.)
+        quiet(get(l, "/v1/quiet")?.let { irisJson.decodeFromJsonElement<Quiet>(it) } ?: Quiet())
         get(l, "/v1/agents")?.let { list -> irisJson.decodeFromJsonElement<List<Agent>>(list).forEach { names[it.id] = it.name } }
         loadProblems(l, quiet = !problemsLoaded)
         problemsLoaded = true
+    }
+
+    private fun quiet(q: Quiet) {
+        Push.quiet = q
+        if (!Push.foreground.value) Push.deliverHeld(this)
     }
 
     private fun name(agentId: String) = names[agentId] ?: "An agent"
@@ -282,8 +342,10 @@ class LinkService : Service() {
                 if (!Push.choices.value.approvals) return
                 val a = irisJson.decodeFromJsonElement<PendingApproval>(e["approval"] ?: return)
                 val alert = approvalAlert(name(a.agentId), a)
-                Push.show(this, "approvals", alert.title, alert.body, "approval-${a.agentId}", a.agentId)
+                Push.offer(this, "approvals", alert.title, alert.body, "approval-${a.agentId}", a.agentId, through = Push.quiet.approvals)
             }
+            "approval_resolved" -> e["agent_id"]?.jsonPrimitive?.content?.let { Push.unhold(this, "approval-$it") }
+            "quiet_changed" -> quiet(irisJson.decodeFromJsonElement<Quiet>(e["quiet"] ?: return))
             "message_completed" -> {
                 val m = irisJson.decodeFromJsonElement<Message>(e["message"] ?: return)
                 if (m.role == "assistant" && m.status == "complete") afterReply(l, m)
@@ -307,14 +369,14 @@ class LinkService : Service() {
         val alert = replyAlert(name(id), m, trigger?.content.orEmpty()) ?: return
         val kind = if (questionOf(m) != null) "questions" else "replies"
         if (if (kind == "questions") !Push.choices.value.questions else !Push.choices.value.replies) return
-        Push.show(this, kind, alert.title, alert.body, "reply-$id", id)
+        Push.offer(this, kind, alert.title, alert.body, "reply-$id", id, through = isBrief(trigger?.content.orEmpty()))
     }
 
     private suspend fun loadProblems(l: LinkConnection, quiet: Boolean) {
         val list = get(l, "/v1/problems")?.let { irisJson.decodeFromJsonElement<List<Problem>>(it) } ?: return
         for (p in list) {
             if (!seenProblems.add(p.id) || quiet || !Push.choices.value.problems) continue
-            Push.show(this, "problems", p.title.ifEmpty { "Something failed" }, p.detail.ifEmpty { name(p.agentId) }, "problem-${p.id}", p.agentId)
+            Push.offer(this, "problems", p.title.ifEmpty { "Something failed" }, p.detail.ifEmpty { name(p.agentId) }, "problem-${p.id}", p.agentId)
         }
     }
 }

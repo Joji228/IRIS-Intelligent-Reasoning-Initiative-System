@@ -24,7 +24,7 @@ import {
   Trash2,
 } from '@lucide/svelte';
 import { ApiError, IrisApi, type Connection } from './api';
-import { allClear, approvalAlert, replyAlert } from './alert-text';
+import { allClear, approvalAlert, isBrief, replyAlert } from './alert-text';
 import { alerts } from './alerts.svelte';
 import { fromEngine } from './steps';
 import { voice } from './voice.svelte';
@@ -38,6 +38,7 @@ import {
   type DefaultModel,
   type IrisEvent,
   type Limits,
+  type Quiet,
   type UpdateStatus,
   type QueuedMessage,
   type Message,
@@ -49,6 +50,7 @@ import {
   type Provider,
   type Round,
   type RunInfo,
+  type SetupState,
   type Thread,
   type Toolset,
   type Compaction,
@@ -81,7 +83,7 @@ export interface MenuItem {
 
 export type AutoMode = 'off' | 'careful' | 'full';
 
-export type SettingsTab = 'models' | 'providers' | 'voice' | 'routines' | 'skills' | 'connections' | 'accounts' | 'responses' | 'approvals' | 'limits' | 'search' | 'activity' | 'devices' | 'remote' | 'appearance' | 'about';
+export type SettingsTab = 'models' | 'providers' | 'voice' | 'routines' | 'skills' | 'connections' | 'accounts' | 'responses' | 'approvals' | 'limits' | 'search' | 'activity' | 'devices' | 'remote' | 'backups' | 'notifications' | 'appearance' | 'about';
 
 export type ConnState = 'starting' | 'online' | 'reconnecting' | 'offline' | 'setup' | 'signin';
 
@@ -197,6 +199,7 @@ class IrisApp {
   problems = $state<Problem[]>([]);
   /** Each agent's latest chat line (the chat list shows it). */
   previews = $state<Record<string, ChatPreview>>({});
+  previewsLoaded = $state(false);
   private previewTimer: ReturnType<typeof setTimeout> | undefined;
   /** The engine can change a sent message (newer than 0.4.2, like `question` in the previews). */
   canEditMessages = $state(false);
@@ -210,6 +213,22 @@ class IrisApp {
   private ended = new Map<string, string>();
 
   view = $state<View>({ kind: 'home' });
+  /** The user has said how long backups are kept (asked once; true for engines without backups). */
+  backupsChosen = $state(true);
+  /** The guided setup (done for engines without one), and whether it was opened again from Settings. */
+  setup = $state<SetupState>({ done: true, tips: false, name: '' });
+  setupOpen = $state(false);
+  /** Goes up when the Google connection changed. */
+  googleVersion = $state(0);
+  /** The server's quiet hours; null when it doesn't have any (an older version). */
+  quiet = $state<Quiet | null>(null);
+  /** Bumped when a backup is made or something can be (un)done, so open lists reload. */
+  backupsVersion = $state(0);
+  changesVersion = $state(0);
+  /** The change being undone right now. */
+  undoing = $state<string | null>(null);
+  /** It was changed again since: the next click on its button undoes it anyway. */
+  undoAnyway = $state<string | null>(null);
   /** Bumped when routines change, so an open Routines list reloads. */
   routinesVersion = $state(0);
   /** The order of the orbs in the left bar (agent ids; Iris always first). */
@@ -337,9 +356,29 @@ class IrisApp {
       await this.api?.retryProblem(p.id);
       this.problems = this.problems.filter((x) => x.id !== p.id);
       if (p.kind === 'reply') await this.openAgent(p.agent_id);
-      this.toast(p.kind === 'reply' ? 'Trying again…' : 'Running the routine again…');
+      this.toast(p.kind === 'reply' ? 'Trying again…' : p.kind === 'backup' ? 'The backup worked' : 'Running the routine again…');
     } catch (e) {
       this.error(e);
+    }
+  }
+
+  /** Undoes what an agent changed, or puts it back (`redo`). If it changed again since, it says
+   *  so and the button asks for a second click. */
+  async undo(id: string, redo = false): Promise<void> {
+    if (!this.api || this.undoing) return;
+    const force = this.undoAnyway === id;
+    this.undoAnyway = null;
+    this.undoing = id;
+    try {
+      const c = await this.api.undo(id, redo, force);
+      this.toast(c.undone ? `Undone: ${c.title}` : `Back again: ${c.title}`);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        this.undoAnyway = id;
+        this.toast(`Careful: ${e.message}. Click again to ${redo ? 'put it back' : 'undo it'} anyway.`, 'error');
+      } else this.error(e);
+    } finally {
+      this.undoing = null;
     }
   }
 
@@ -360,6 +399,7 @@ class IrisApp {
       try {
         const list = (await this.api?.previews()) ?? [];
         this.previews = Object.fromEntries(list.map((p) => [p.agent_id, p]));
+        this.previewsLoaded = true;
         this.canEditMessages = list.some((p) => p.question !== undefined);
         for (const p of list) this.catchUp(p);
       } catch {
@@ -827,6 +867,23 @@ class IrisApp {
 
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
 
+  /** The engine's answer after the setup changed. */
+  setSetup(s: SetupState) {
+    this.setup = s;
+    this.setupOpen = false;
+  }
+
+  /** The AI every agent uses by default can be asked: it has a key, or runs on the server itself. */
+  get aiConnected(): boolean {
+    const p = this.providers.find((x) => x.id === this.defaultModel?.provider);
+    return !!p && (p.has_key || /^http:\/\/(localhost|127\.0\.0\.1)/.test(p.base_url));
+  }
+
+  setQuiet(q: Quiet | null) {
+    this.quiet = q;
+    alerts.setQuiet(q);
+  }
+
   async refreshAll() {
     const api = this.api;
     if (!api) return;
@@ -855,10 +912,16 @@ class IrisApp {
       void this.refreshLimits();
       this.running = Object.fromEntries(status.running.map((r) => [r.thread_id, r]));
       this.queues = status.queues ?? {};
+      this.backupsChosen = status.backups_chosen ?? true;
+      this.setup = status.setup ?? { done: true, tips: false, name: '' };
+      this.backupsVersion++;
+      this.changesVersion++;
       this.online = status.online ?? true;
       this.recent = recent;
       void this.refreshPreviews();
       void this.loadProblems();
+      // (An older server has none.)
+      api.quiet().then((q) => this.setQuiet(q), () => this.setQuiet(null));
       this.approvals = Object.fromEntries(approvals.map((a) => [a.id, a]));
       this.toolsets = toolsets;
       this.conn = 'online';
@@ -1421,7 +1484,7 @@ class IrisApp {
       }
       case 'approval_requested':
         this.approvals[e.approval.id] = e.approval;
-        alerts.show(`ok-${e.approval.id}`, approvalAlert(this.agent(e.approval.agent_id)?.name ?? 'An agent', e.approval), () => void this.openAgent(e.approval.agent_id));
+        alerts.show(`ok-${e.approval.id}`, approvalAlert(this.agent(e.approval.agent_id)?.name ?? 'An agent', e.approval), () => void this.openAgent(e.approval.agent_id), 'approval');
         break;
       case 'approval_resolved':
         delete this.approvals[e.approval_id];
@@ -1505,6 +1568,21 @@ class IrisApp {
       case 'providers_changed':
         void this.reloadProviders();
         break;
+      case 'backups_changed':
+        this.backupsVersion++;
+        break;
+      case 'google_changed':
+        this.googleVersion++;
+        break;
+      case 'quiet_changed':
+        this.setQuiet(e.quiet);
+        break;
+      case 'setup_changed':
+        this.setup = e.setup;
+        break;
+      case 'changes_changed':
+        this.changesVersion++;
+        break;
       case 'lagged':
         void this.refreshAll();
         break;
@@ -1525,7 +1603,7 @@ class IrisApp {
     else if (!this.unread[id]) this.markSeen(id, m.created_at);
     if (quiet || (call.active && call.agent?.id === id)) return;
     const text = replyAlert(this.agent(id)?.name ?? 'An agent', m, trigger);
-    if (text) alerts.show(`reply-${id}`, text, () => void this.openAgent(id));
+    if (text) alerts.show(`reply-${id}`, text, () => void this.openAgent(id), isBrief(trigger) ? 'brief' : 'other');
   }
 
   private upsertAgent(agent: Agent) {

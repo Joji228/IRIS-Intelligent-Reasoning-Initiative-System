@@ -27,6 +27,8 @@ pub const SETTINGS: &[&str] = &[
     "daily_token_limit",
     "weekly_token_limit",
     "search_provider",
+    "morning_brief",
+    "quiet_hours",
     "remote_access",
     "agent_name",
     "agent_description",
@@ -146,6 +148,10 @@ async fn read(st: &AppState, section: &str) -> Result<String, String> {
     }
     if want("responses") {
         out.insert("responses".into(), json!({ "style": api(st, "GET", "/settings/style", None).await? }));
+    }
+    if want("responses") {
+        out.insert("morning_brief".into(), api(st, "GET", "/brief", None).await?);
+        out.insert("quiet_hours".into(), api(st, "GET", "/quiet", None).await?);
     }
     if want("limits") {
         out.insert("limits".into(), api(st, "GET", "/settings/limits", None).await?);
@@ -278,6 +284,41 @@ async fn change(st: &AppState, me: &iris_core::Agent, setting: &str, value: &str
         "search_provider" => {
             api(st, "PUT", "/settings/search", Some(json!({ "provider": value.to_ascii_lowercase() }))).await?;
             Ok(format!("Web search now uses {value}"))
+        }
+        "morning_brief" => {
+            let mut brief = api(st, "GET", "/brief", None).await?;
+            let v = value.to_ascii_lowercase();
+            match v.as_str() {
+                "off" | "on" => brief["on"] = json!(v == "on"),
+                _ => {
+                    let (days, at) = v.split_once(' ').unwrap_or(("daily", v.as_str()));
+                    brief = json!({ "on": true, "days": days, "at": at });
+                }
+            }
+            let now = api(st, "PUT", "/brief", Some(json!({ "on": brief["on"], "days": brief["days"], "at": brief["at"] }))).await?;
+            Ok(if now["on"] == true {
+                let days = if now["days"] == "weekdays" { "on weekdays" } else { "every day" };
+                format!("The morning brief comes {days} at {}", now["at"].as_str().unwrap_or_default())
+            } else {
+                "The morning brief is off".into()
+            })
+        }
+        "quiet_hours" => {
+            let mut quiet = api(st, "GET", "/quiet", None).await?;
+            match value.to_ascii_lowercase().as_str() {
+                v @ ("off" | "on") => quiet["on"] = json!(v == "on"),
+                v => {
+                    let (from, to) = v.split_once(['-', '–']).ok_or("value must be off, on or hours like 22:00-08:00")?;
+                    quiet["on"] = json!(true);
+                    (quiet["from"], quiet["to"]) = (json!(from.trim()), json!(to.trim()));
+                }
+            }
+            let now = api(st, "PUT", "/quiet", Some(quiet)).await?;
+            Ok(if now["on"] == true {
+                format!("Quiet hours from {} to {}", now["from"].as_str().unwrap_or_default(), now["to"].as_str().unwrap_or_default())
+            } else {
+                "Quiet hours are off".into()
+            })
         }
         "remote_access" => {
             let link = api(st, "GET", "/link", None).await?;

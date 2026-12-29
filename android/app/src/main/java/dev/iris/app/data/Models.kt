@@ -54,6 +54,9 @@ data class ToolStep(
     val output: String = "",
     val approvalId: String? = null,
     val autoApproved: String? = null,
+    /** The change it made, when that can be undone; and whether the user did. */
+    val changeId: String? = null,
+    val undone: Boolean = false,
     val startedAt: Long = 0,
     val finishedAt: Long? = null,
 )
@@ -161,11 +164,11 @@ data class RunInfo(
     val detail: String = "",
 )
 
-/** A failed reply or routine in the problems inbox. */
+/** A failed reply, routine or backup in the problems inbox. */
 @Serializable
 data class Problem(
     val id: String,
-    /** "reply" or "routine". */
+    /** "reply", "routine" or "backup". */
     val kind: String = "reply",
     val agentId: String = "",
     val threadId: String = "",
@@ -214,7 +217,69 @@ data class Status(
     val running: List<RunInfo> = emptyList(),
     val online: Boolean = true,
     val queues: Map<String, List<QueuedMessage>> = emptyMap(),
+    /** The user has said how long backups are kept (asked once). */
+    val backupsChosen: Boolean = true,
+    val setup: Setup = Setup(),
+    /** Agents have an AI to ask. */
+    val aiReady: Boolean = true,
 )
+
+/** The guided setup on the computer (older servers have none: nothing to say). */
+@Serializable
+data class Setup(
+    val done: Boolean = true,
+    /** What the user wants to be called. */
+    val name: String = "",
+)
+
+/** A backup on the server (Settings → Backups & undo). */
+@Immutable
+@Serializable
+data class Backup(
+    val id: String,
+    /** auto, manual, safety (before a restore), upgrade (before an update) */
+    val kind: String = "auto",
+    val createdAt: Long = 0,
+    val bytes: Long = 0,
+    val messages: Long = 0,
+    /** On the server's own disk / in the second folder. */
+    val here: Boolean = true,
+    val copied: Boolean = false,
+)
+
+@Serializable
+data class BackupStatus(
+    /** week, month, year, off */
+    val keep: String = "week",
+    val chosen: Boolean = true,
+    val copyTo: String = "",
+    val running: Boolean = false,
+    val error: String = "",
+    val copyError: String = "",
+    val next: Long? = null,
+    val bytes: Long = 0,
+    val list: List<Backup> = emptyList(),
+)
+
+/** Something an agent changed that can be undone. */
+@Immutable
+@Serializable
+data class Change(
+    val id: String,
+    /** file, memory, skill, setting, routine */
+    val kind: String = "file",
+    val agentId: String = "",
+    val title: String = "",
+    val createdAt: Long = 0,
+    val undone: Boolean = false,
+)
+
+/** 1234567 -> "1.2 MB" */
+fun fileSize(bytes: Long): String = when {
+    bytes >= 1L shl 30 -> String.format(java.util.Locale.US, "%.1f GB", bytes / 1073741824.0)
+    bytes >= 1L shl 20 -> String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0)
+    else -> "${if (bytes == 0L) 0 else maxOf(1, (bytes + 512) / 1024)} KB"
+}
 
 @Serializable
 data class Provider(
@@ -307,9 +372,29 @@ data class AutoDefault(val mode: String = "off")
 @Serializable
 data class ResponseStyle(val preset: String = "balanced", val custom: String = "")
 
-/** A memory file's text (MEMORY.md / USER.md) and its size cap. */
+/** Something remembered, and where it came from. */
+@Immutable
 @Serializable
-data class MemoryText(val text: String = "", val limit: Int = 2000)
+data class MemoryEntry(
+    val text: String,
+    /** null: saved before I.R.I.S. kept track. */
+    val at: Long? = null,
+    /** Who saved it ("" if the user wrote it), and in which message. */
+    val agentId: String = "",
+    val messageId: String = "",
+    /** The user wrote or reworded it. */
+    val edited: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class MemoryPage(
+    val entries: List<MemoryEntry> = emptyList(),
+    val used: Int = 0,
+    val limit: Int = 0,
+    /** Facts agents can't save again by themselves. */
+    val forgotten: Int = 0,
+)
 
 @Serializable
 data class Limits(
@@ -328,7 +413,7 @@ data class Routine(
     val agentId: String,
     val name: String = "",
     val schedule: String = "",
-    /** prompt, command, heartbeat */
+    /** prompt, command, heartbeat, or brief (the morning brief, which has its own card) */
     val kind: String = "prompt",
     val body: String = "",
     /** failure, always */
@@ -338,6 +423,50 @@ data class Routine(
     val lastRun: Long? = null,
     val lastResult: String = "",
     val createdAt: Long = 0,
+)
+
+/** When notifications are held back: the server's hours, each device holds back its own. */
+@Serializable
+data class Quiet(
+    val on: Boolean = false,
+    /** "22:00", by the server's clock. */
+    val from: String = "22:00",
+    val to: String = "08:00",
+    /** Approvals come through all the same. */
+    val approvals: Boolean = true,
+    val active: Boolean = false,
+    /** When the current quiet hours end. */
+    val until: Long? = null,
+    /** The server's clock, minutes from UTC. */
+    val offset: Int = 0,
+)
+
+/** Gmail and Google Calendar (the engine's google.rs); never a secret or a token. */
+@Serializable
+data class GoogleStatus(
+    /** The user's own Google app is entered. */
+    val ready: Boolean = false,
+    val connected: Boolean = false,
+    val email: String = "",
+    val mail: Boolean = false,
+    val calendar: Boolean = false,
+    val send: Boolean = false,
+    val change: Boolean = false,
+    val since: Long? = null,
+    val problem: String = "",
+)
+
+/** The morning brief (Settings → Routines). */
+@Serializable
+data class Brief(
+    val on: Boolean = false,
+    val at: String = "08:00",
+    /** daily, weekdays */
+    val days: String = "daily",
+    val routineId: String? = null,
+    val nextRun: Long? = null,
+    val lastRun: Long? = null,
+    val lastResult: String = "",
 )
 
 @Serializable
@@ -428,7 +557,7 @@ val ABILITY_GROUPS = listOf(
     AbilityGroup("files", "Files", "Read and write files in its own folder on the server.", listOf("files"), false),
     AbilityGroup("computer", "Computer control", "Run PowerShell commands, check updates, install or remove apps, restart.", listOf("shell", "system"), true),
     AbilityGroup("code", "Develop I.R.I.S.", "Read and change the app's own code. Every change shows you the diff and asks first.", listOf("dev"), true),
-    AbilityGroup("connections", "Connections", "Tools from services connected in Settings → Web & services (MCP servers).", listOf("mcp"), true),
+    AbilityGroup("connections", "Connections", "Your Gmail and Google Calendar, and the services connected in Settings → Web & services.", listOf("mcp"), true),
 )
 
 const val BUILT_IN_ABILITIES =

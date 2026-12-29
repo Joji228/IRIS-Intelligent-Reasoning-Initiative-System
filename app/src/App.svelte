@@ -13,6 +13,8 @@
   import Settings from './lib/components/Settings.svelte';
   import SearchPanel from './lib/components/SearchPanel.svelte';
   import ProblemsPanel from './lib/components/ProblemsPanel.svelte';
+  import Setup from './lib/components/Setup.svelte';
+  import BackupAsk from './lib/components/BackupAsk.svelte';
   import ContextMenu from './lib/components/ContextMenu.svelte';
   import Toasts from './lib/components/Toasts.svelte';
   import UpdateBanner from './lib/components/UpdateBanner.svelte';
@@ -31,7 +33,7 @@
 
   // Keyboard shortcuts: Ctrl+, settings, Ctrl+H home, Ctrl+K search chats.
   function onkeydown(e: KeyboardEvent) {
-    if (!e.ctrlKey || e.altKey || app.modal) return;
+    if (!e.ctrlKey || e.altKey || app.modal || settingUp) return;
     const key = e.key.toLowerCase();
     if (key === 'k') {
       e.preventDefault();
@@ -55,6 +57,7 @@
     app.openAppMenu(e.clientX, e.clientY);
   }
 
+  const settingUp = $derived((app.conn === 'online' || app.conn === 'reconnecting') && (!app.setup.done || app.setupOpen));
   const ready = $derived(app.conn === 'online' || app.conn === 'reconnecting');
 </script>
 
@@ -70,6 +73,9 @@
         : `No connection to ${app.defaultModel?.provider_name ?? 'the AI provider'}: check the internet. Agents can't answer until it's back.`}
     </div>
   {/if}
+  {#if settingUp}
+    <Setup />
+  {:else}
   <UpdateBanner />
   <!-- A call going on behind the app: a strip at the top, click to go back -->
   {#if call.active && !call.open}<CallBar />{/if}
@@ -84,6 +90,7 @@
       {/if}
     </main>
   </div>
+  {/if}
 {:else if app.conn === 'signin'}
   <LinkSignIn />
 {:else}
@@ -100,6 +107,8 @@
   <SearchPanel />
 {:else if app.modal?.kind === 'problems'}
   <ProblemsPanel />
+{:else if app.conn === 'online' && !settingUp && !app.backupsChosen}
+  <BackupAsk />
 {/if}
 
 {#if call.active && call.open}<CallView />{/if}

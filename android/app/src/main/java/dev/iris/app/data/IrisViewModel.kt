@@ -119,6 +119,27 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
     val moods = mutableStateMapOf<String, String>()
     /** Each agent's latest chat line (the chat list shows it). */
     val previews = mutableStateMapOf<String, ChatPreview>()
+    /** The user has said how long backups are kept (asked once). */
+    var backupsChosen by mutableStateOf(true)
+    var setup by mutableStateOf(Setup())
+        private set
+    /** Agents have an AI to ask (its key is entered on the computer). */
+    var aiReady by mutableStateOf(true)
+        private set
+    /** The last lines were loaded: without any, nothing was ever asked. */
+    var previewsLoaded by mutableStateOf(false)
+        private set
+    /** Go up when a backup is made or something can be (un)done, so an open page reloads. */
+    var backupsVersion by mutableStateOf(0)
+    var routinesVersion by mutableStateOf(0)
+    /** Goes up when the Google connection changed. */
+    var googleVersion by mutableStateOf(0)
+        private set
+    var changesVersion by mutableStateOf(0)
+        private set
+    /** The change being undone right now. */
+    var undoing by mutableStateOf<String?>(null)
+        private set
     /** Open problems: failed replies and routines (the inbox). */
     val problems = mutableStateListOf<Problem>()
     /** Agents with a reply the user hasn't opened yet: their orbs nudge. */
@@ -309,7 +330,33 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
         api?.retryProblem(p.id)
         problems.removeAll { it.id == p.id }
         if (p.kind == "reply" && agents.any { it.id == p.agentId }) openAgent(p.agentId)
-        showToast(if (p.kind == "reply") "Trying again…" else "Running the routine again…")
+        showToast(when (p.kind) { "reply" -> "Trying again…"; "backup" -> "The backup worked"; else -> "Running the routine again…" })
+    }
+
+    /** Undoes what an agent changed, or puts it back ([redo]). [changed]: it was changed again since, ask first. */
+    fun undo(id: String, redo: Boolean, force: Boolean = false, changed: (String) -> Unit) {
+        val api = api ?: return
+        if (undoing != null) return
+        undoing = id
+        viewModelScope.launch {
+            try {
+                val c = api.undo(id, redo, force)
+                showToast("${if (c.undone) "Undone" else "Back again"}: ${c.title}")
+            } catch (e: ApiException) {
+                if (e.status == 409) changed(e.message.orEmpty()) else error(e)
+            } catch (e: Exception) {
+                error(e)
+            } finally {
+                undoing = null
+            }
+        }
+    }
+
+    /** The answer to the one-time question. */
+    fun keepBackups(keep: String) = launchCatching {
+        api?.putBackupSettings(keep = keep)
+        backupsChosen = true
+        showToast("Daily backups: kept for a $keep")
     }
 
     fun dismissProblem(id: String? = null) = launchCatching {
@@ -476,6 +523,11 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
             queues.clear()
             queues.putAll(status.queues)
             providerOnline = status.online
+            backupsChosen = status.backupsChosen
+            setup = status.setup
+            aiReady = status.aiReady
+            backupsVersion++
+            changesVersion++
             replaceAll(recent, r.await())
             approvals.clear()
             p.await().forEach { approvals[it.id] = it }
@@ -1032,7 +1084,15 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
                     refreshBalance()
                 }
             }
-            "providers_changed" -> viewModelScope.launch { loadModelSettings() }
+            "providers_changed" -> viewModelScope.launch {
+                loadModelSettings()
+                quiet { status() }.getOrNull()?.let { aiReady = it.aiReady }
+            }
+            "setup_changed" -> {
+                setup = e.field<Setup>("setup") ?: return
+                // (It asks about the backups too.)
+                viewModelScope.launch { quiet { status() }.getOrNull()?.let { backupsChosen = it.backupsChosen } }
+            }
             "connectivity" -> providerOnline = e["online"]?.jsonPrimitive?.content == "true"
             "queue_changed" -> {
                 val tid = e.str("thread_id") ?: return
@@ -1040,6 +1100,10 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
                 if (q.isEmpty()) queues.remove(tid) else queues[tid] = q
             }
             "problems_changed" -> loadProblems()
+            "backups_changed" -> backupsVersion++
+            "routines_changed" -> routinesVersion++
+            "google_changed" -> googleVersion++
+            "changes_changed" -> changesVersion++
             "lagged" -> viewModelScope.launch { refreshAll() }
         }
     }
@@ -1118,6 +1182,7 @@ class IrisViewModel(app: Application) : AndroidViewModel(app) {
             val list = runCatching { api?.previews() }.getOrNull() ?: return@launch
             previews.keys.retainAll(list.map { it.agentId }.toSet())
             list.forEach { previews[it.agentId] = it }
+            previewsLoaded = true
             canEditMessages = list.any { it.question != null }
             list.forEach(::catchUp)
             keepLastSeen()

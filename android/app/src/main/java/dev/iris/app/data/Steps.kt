@@ -33,6 +33,17 @@ fun planOf(rounds: List<Round>): List<PlanStep>? {
     }.getOrNull()?.takeIf { it.isNotEmpty() }
 }
 
+/** What an agent saved to its memory ("learned"), or took out ("forgot"), for the card under its reply. */
+fun learned(step: ToolStep): Pair<String, String> {
+    val args = runCatching { irisJson.parseToJsonElement(step.arguments).jsonObject }.getOrNull()
+    fun arg(k: String) = (args?.get(k) as? JsonPrimitive)?.content
+    val said = step.summary.substringAfter('“', "").substringBeforeLast('”', "")
+    return if (arg("action") == "remove") "forgot" to said else "learned" to (arg("content")?.trim() ?: said)
+}
+
+/** The steps of a reply that changed a memory. */
+fun memories(rounds: List<Round>) = rounds.flatMap { it.tools }.filter { it.name == "memory" && it.status == "done" && it.changeId != null }
+
 /** Rounds that are an answer, not a remark between steps: no tools, only text. */
 fun saidEarlier(rounds: List<Round>) = rounds.filter { it.content.isNotBlank() && it.tools.isEmpty() }
 

@@ -44,6 +44,7 @@ import dev.iris.app.data.Push
 import dev.iris.app.data.Screen
 import dev.iris.app.ui.AgentEditScreen
 import dev.iris.app.ui.ApprovalDock
+import dev.iris.app.ui.AskAboutBackups
 import dev.iris.app.ui.CallBackdropLayer
 import dev.iris.app.ui.CallScreen
 import dev.iris.app.ui.OnCallBar
@@ -90,6 +91,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         Push.foreground.value = true
+        Push.clearHeld(this)
         // On screen, Android always lets the background link start: make sure it's running.
         if (Push.enabled.value) Push.start(this)
         // Phones pause sockets in the background: reconnect as soon as the app is back.
@@ -138,6 +140,7 @@ private fun App(vm: IrisViewModel) {
 @Composable
 private fun Main(vm: IrisViewModel) {
     BackHandler(vm.stack.size > 1) { vm.back() }
+    AskAboutBackups(vm)
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime))) {
         ConnectionBar(vm.linkState, vm.providerOnline) { vm.nudge() }
         OnCallBar(vm)

@@ -8,7 +8,7 @@
 //
 // What a message to an agent does depends on its words: "card", "details", "plan", "steps",
 // "approve", "leak", "change", "question", "long", "fail". GET /do/<what> plays the rest: freeze (the line goes dead
-// without a word), thaw, drop, offline, online, approve, compact, unread, low, credit, reset.
+// without a word), thaw, drop, offline, online, approve, compact, unread, ask, low, credit, reset.
 
 import http from 'node:http';
 import { createRequire } from 'node:module';
@@ -107,7 +107,7 @@ const ASKS = ['How did the shop do this week?', 'Compare the tyre suppliers for 
 
 const WORK = () => [
   { reasoning: 'The user wants the state of the shop. I should look at the orders first. Then I will check the stock.', content: '', tools: [cmd('Import-Csv orders.csv | Measure-Object', 'Counting this week\'s orders', 'Count : 128'), step('read_file', { path: 'stock.csv' }, 'Read stock.csv', 'Chains,14\nPedals,7')] },
-  { reasoning: 'The gravel tyres are low.', content: '', tools: [step('web_search', { query: 'gravel tyre price' }, 'Searched the web for “gravel tyre price”', '3 results')] },
+  { reasoning: 'The gravel tyres are low.', content: '', tools: [step('web_search', { query: 'gravel tyre price' }, 'Searched the web for “gravel tyre price”', '3 results'), step('edit_file', { path: 'orders.csv' }, 'Edited orders.csv', 'ok', 'done', { change_id: 'c1' })] },
 ];
 /** A reply with its work folded under it. */
 const worked = (thread, text, at) => message(thread, 'assistant', text, at, { rounds: [...WORK(), { reasoning: 'Now I can answer.', content: text, tools: [] }] });
@@ -130,6 +130,13 @@ const talk = (t, count, reply) => {
 };
 function seed() {
   chat('a-main', (t) => talk(t, 80, (i, at) => (i % 3 ? worked(t, REPLIES[i % REPLIES.length], at) : message(t, 'assistant', REPLIES[i % REPLIES.length], at))));
+  {
+    const m = chats.get('a-main').messages.at(-1); // it learned something, and forgot something
+    m.rounds = [{ reasoning: '', content: '', tools: [
+      step('memory', { action: 'add', target: 'user', content: 'Likes short answers, in plain words' }, 'Saved to USER.md: “Likes short answers, in plain words”', 'ok', 'done', { change_id: 'c2' }),
+      step('memory', { action: 'remove', target: 'user', old: 'opens at 10' }, 'Removed from USER.md: “The shop opens at 10”', 'ok', 'done', { change_id: 'c4' }),
+    ] }, { reasoning: '', content: m.content, tools: [] }];
+  }
   chat('a-shop', (t) => talk(t, 3, (i, at) => worked(t, REPLIES[(i + 3) % REPLIES.length], at)));
   chat('a-cards', (t) => talk(t, 24, (i, at) => message(t, 'assistant', `Here it is, drawn:\n\n${card(i)}\n\nTell me if you want it by month instead.`, at)));
   chat('a-long', (t) => talk(t, 2, (i, at) => message(t, 'assistant', Array(6).fill(PROSE).join('\n\n'), at)));
@@ -141,7 +148,32 @@ const running = new Map(); // thread -> { run, stop }
 const queues = {};
 const approvals = new Map();
 let problems = [{ id: 'p1', kind: 'routine', agent_id: 'a-shop', thread_id: 't-a-shop', routine_id: 'r1', title: 'Morning check failed', detail: 'The site took too long to answer', created_at: now() - HOUR }];
+const backup = (i, kind = 'auto', more = {}) => ({ id: 'b' + i + kind, kind, created_at: now() - i * DAY, bytes: Math.round(1_900_000 - i * 9000), version: '0.4.8', agents: 4, messages: 812 - Math.round(i * 9), here: true, copied: false, ...more });
+// (GET /do/ask: as on the first start, when nobody has said how long to keep them.)
+let backups = { keep: 'week', chosen: true, copy_to: '', running: false, error: '', copy_error: '', next: now() + 9 * HOUR, bytes: 13_400_000, free: 4e10, list: [0, 1, 2, 3, 4, 5, 6].map((i) => backup(i + 0.4)) };
+let changes = [
+  { id: 'c1', kind: 'file', agent_id: 'a-shop', title: 'Edited orders.csv', created_at: now() - 20 * MIN, undone: false },
+  { id: 'c2', kind: 'memory', agent_id: 'a-main', title: 'Saved to USER.md: “Likes short answers, in plain words”', created_at: now() - 3 * HOUR, undone: false },
+  { id: 'c4', kind: 'memory', agent_id: '', title: 'Forgot “The shop opens at 10”', created_at: now() - 4 * HOUR, undone: false },
+  { id: 'c3', kind: 'setting', agent_id: 'a-main', title: 'Changed the response style (again changed since)', created_at: now() - DAY, undone: false },
+];
+const learnedIn = () => ({ agent_id: 'a-main', thread_id: 't-a-main', message_id: chats.get('a-main').messages.at(-1).id });
+const memory = {
+  user: [
+    { text: 'Runs a small bike shop', at: null, agent_id: '', thread_id: '', message_id: '', edited: false },
+    { text: 'Likes short answers, in plain words', at: now() - 3 * HOUR, ...learnedIn(), edited: false },
+    { text: 'Prefers °C and euros', at: now() - 2 * DAY, ...learnedIn(), edited: true },
+  ],
+  'a-main': [{ text: 'The shop opens at 9', at: now() - DAY, ...learnedIn(), edited: false }],
+};
+let forgotten = 1;
 let credit = '7.42';
+const google = { ready: false, connected: false, email: '', mail: false, calendar: false, send: false, change: false, since: null, problem: '' };
+let googleWants = {}, googleState = '';
+const quiet = { on: false, from: '22:00', to: '08:00', approvals: true, active: false, until: null, offset: -new Date().getTimezoneOffset() };
+const brief = { on: false, at: '08:00', days: 'daily', routine_id: null, next_run: null, last_run: null, last_result: '' };
+/** GET /do/night and /do/morning: quiet hours begin and end. */
+const night = (active) => (Object.assign(quiet, { on: true, active, until: active ? now() + 6 * HOUR : null }), emit({ type: 'quiet_changed', quiet }));
 let compaction = { other: 64000, main: 256000, steps: [32000, 64000, 128000, 256000] };
 let reasoning = { effort: 'high' };
 let limits = { daily_tokens: 2_000_000, weekly_tokens: 0, used_today: 640_000, used_this_week: 2_100_000 };
@@ -308,6 +340,12 @@ function post(thread, content, attachments = []) {
   return m.then((assistant_message) => ({ user_message: user, assistant_message }));
 }
 
+// A third argument shows what someone new sees: `new` (nothing asked yet), `nokey` (no AI either), `setup` (the guided setup is still to do).
+const MODE = process.argv[3] ?? '';
+let aiReady = !['nokey', 'setup'].includes(MODE);
+const setup = { done: MODE !== 'setup', tips: !!MODE, name: MODE && MODE !== 'setup' ? 'Alex' : '' };
+if (MODE) { for (const c of chats.values()) c.messages.length = 0; problems.length = 0; }
+
 // ---- the API ------------------------------------------------------------------------------
 
 const usage = () => Array.from({ length: 30 }, (_, i) => {
@@ -320,12 +358,19 @@ async function api(method, path, body) {
   const p = url.pathname.replace(/^\/v1/, '').split('/').filter(Boolean);
   const key = `${method} /${p.join('/')}`;
   const put = (v, set) => (method === 'PUT' ? (set({ ...v, ...body }), { ...v, ...body }) : v);
-  switch (key.replace(/^(GET|PUT) /, '')) {
+  switch (key.replace(/^(GET|PUT) |^(POST|DELETE) (?=\/google)/, '')) {
     case '/agents': return agents;
-    case '/status': return { running: [...running.values()].map((r) => r.run), online: true, queues };
+    case '/status': return { running: [...running.values()].map((r) => r.run), online: true, queues, backups_chosen: backups.chosen, ai_ready: aiReady, setup };
+    case '/setup':
+      for (const k of ['done', 'tips', 'name']) if (body[k] !== undefined) setup[k] = body[k];
+      if (body.keep) backups.chosen = true;
+      return emit({ type: 'setup_changed', setup }), setup;
+    case 'POST /setup/connect': return (aiReady = true), emit({ type: 'providers_changed' }), { model: 'deepseek-flash' };
+    case '/changes': return changes;
+    case '/tools': return [];
     case '/approvals': return [...approvals.values()].map((x) => x.a);
     case '/threads': return [...chats.values()].map((c) => c.thread);
-    case '/providers': return [{ id: 'deepseek', name: 'DeepSeek', base_url: '', default_model: 'deepseek-flash', has_key: true, key_source: 'file' }];
+    case '/providers': return [{ id: 'deepseek', name: 'DeepSeek', base_url: '', default_model: 'deepseek-flash', has_key: aiReady, key_source: aiReady ? 'file' : 'none' }];
     case '/providers/deepseek/balance': return { currency: 'USD', total: credit, available: Number(credit) > 0 };
     case '/providers/deepseek/models': return ['deepseek-flash', 'deepseek-v4-pro'];
     case '/previews': return [...chats.values()].map(preview).filter(Boolean);
@@ -338,10 +383,28 @@ async function api(method, path, body) {
     case '/settings/auto': return put(auto, (v) => (auto = v));
     case '/settings/fallback': return put(fallback, (v) => (fallback = v));
     case '/settings/search': return { provider: 'auto', has_tavily_key: false, active: 'duckduckgo' };
-    case '/memory/user': return { text: 'Runs a small bike shop. Likes short answers.', limit: 2000 };
     case '/usage/daily': return { days: usage(), currency: 'USD', cache_rate: 0.8, prices: { model: 'deepseek-flash', cached: 0.02, input: 0.2, output: 0.4 } };
-    case '/update': return { current: '0.0.0', latest: null };
+    case '/update': return { current: '0.0.0', latest: null, available: false, auto_check: true, error: null, install: { phase: 'idle', percent: 0, error: '' }, last_update: null };
     case '/routines': return routines;
+    case '/google':
+      if (method === 'DELETE') return (Object.assign(google, { connected: false, email: '', mail: false, calendar: false, send: false, change: false, since: null, problem: '' }), { revoked: true });
+      return google;
+    case '/google/app': return Object.assign(google, { ready: true });
+    // "Google's page" here goes straight back to where the browser is expected.
+    case '/google/start':
+      googleWants = body;
+      googleState = String(Math.random()).slice(2);
+      console.log(`google sign-in: port ${body.port ?? 9}, state ${googleState}`);
+      return { url: `http://127.0.0.1:${process.argv[2] ?? 8931}/do/google?port=${body.port ?? 9}&state=${googleState}` };
+    case '/google/finish': {
+      if (!body.address?.includes(`state=${googleState}`)) return null;
+      const { mail, calendar, send, change } = googleWants;
+      setTimeout(() => emit({ type: 'google_changed' }), 50);
+      return Object.assign(google, { connected: true, email: 'you@example.com', mail, calendar, send, change, since: now(), problem: '' });
+    }
+    case '/google/check': return Object.assign(google, { problem: '' });
+    case '/quiet': return method === 'PUT' ? Object.assign(quiet, body, { active: false }) : quiet;
+    case '/brief': return method === 'PUT' ? Object.assign(brief, body, { routine_id: 'r-brief', next_run: body.on ? now() + 7 * HOUR : null }) : brief;
     case '/devices': return devices;
     case '/link': return { enabled: true, url: `http://127.0.0.1:${PORT}`, connected: true, has_relay_key: true, public_key: publicKey };
     case '/audit': return WORK().flatMap((r) => r.tools).map((t) => ({ id: t.id, agent_id: 'a-shop', tool: t.name, arguments: t.arguments, status: 'done', summary: t.summary, started_at: now() - 5 * MIN, duration_ms: 900 }));
@@ -360,6 +423,41 @@ async function api(method, path, body) {
     }
   }
   const [what, one, more, item, last] = p;
+  if (what === 'memory') {
+    if (one === 'forgotten') return (forgotten = 0), emit({ type: 'changes_changed' }), null;
+    const list = (memory[one] ??= []);
+    if (method === 'POST') {
+      const at = list.findIndex((e) => e.text === body.old);
+      if (body.old && at < 0) throw 400;
+      if (!body.new) list.splice(at, 1), forgotten++;
+      else if (at < 0) list.push({ text: body.new, at: now(), agent_id: '', thread_id: '', message_id: '', edited: true });
+      else Object.assign(list[at], { text: body.new, at: now(), edited: true });
+      setTimeout(() => emit({ type: 'changes_changed' }), 50);
+    }
+    return { entries: list, used: list.reduce((n, e) => n + e.text.length + 3, 0), limit: one === 'user' ? 2000 : 3000, forgotten };
+  }
+  if (what === 'backups') {
+    if (method === 'PUT') Object.assign(backups, body, { chosen: true });
+    if (method === 'POST') {
+      await wait(1500);
+      backups.list.unshift(backup(0, more ? 'safety' : 'manual', { id: id() }));
+      if (more) return emit({ type: 'lagged', missed: 0 }), backups.list[0];
+      emit({ type: 'backups_changed' });
+    }
+    return backups;
+  }
+  if (what === 'changes') {
+    const c = changes.find((x) => x.id === one);
+    if (!c) throw 404;
+    if (c.id === 'c3' && !body.force) throw 409;
+    c.undone = !body.redo;
+    for (const chat of chats.values()) for (const m of chat.messages) if (m.rounds.some((r) => r.tools.some((t) => t.change_id === one))) {
+      for (const t of m.rounds.flatMap((r) => r.tools)) if (t.change_id === one) t.undone = c.undone;
+      emit({ type: 'message_progress', thread_id: m.thread_id, message_id: m.id, rounds: m.rounds });
+    }
+    emit({ type: 'changes_changed' });
+    return c;
+  }
   if (what === 'agents' && one === 'blank') {
     const a = agent('a-' + id(), 'New agent', '#fed7aa', '', { role: 'new' });
     agents.push(a);
@@ -376,7 +474,6 @@ async function api(method, path, body) {
     const part = size ? upTo.slice(-size) : upTo;
     return { thread: c.thread, messages: part, running: running.has(c.thread.id), older: upTo.length - part.length };
   }
-  if (what === 'agents' && more === 'memory') return { text: 'The shop opens at 9.', limit: 2000 };
   if (what === 'agents' && method === 'PATCH') {
     const a = Object.assign(agents.find((x) => x.id === one), body);
     emit({ type: 'agent_updated', agent: a });
@@ -490,8 +587,8 @@ class Link {
       const body = await api(msg.method, msg.path, msg.body);
       res = { status: 200, body: JSON.stringify(body ?? null) };
     } catch (e) {
-      if (e !== 404) console.error(msg.method, msg.path, e);
-      res = { status: e === 404 ? 404 : 500, body: JSON.stringify({ error: e === 404 ? 'not found' : String(e) }) };
+      if (e !== 409) console.error(msg.method, msg.path, e);
+      res = { status: typeof e === 'number' ? e : 500, body: JSON.stringify({ error: e === 404 ? 'not found' : e === 409 ? 'it was changed again since then' : String(e) }) };
     }
     return this.seal({ t: 'res', id: msg.id, ...res });
   }
@@ -520,6 +617,9 @@ const doing = {
   online: () => ((serverOnline = true), wss.clients.forEach((c) => c.send('{"relay":"online"}'))),
   approve: () => reply('t-a-shop', 'approve'),
   unread: () => reply('t-a-shop', 'details'),
+  ask: () => { backups.chosen = false; emit({ type: 'lagged', missed: 0 }); },
+  night: () => night(true),
+  morning: () => night(false),
   question: () => reply('t-a-shop', 'question'),
   long: () => reply('t-a-main', 'long'),
   compact: () => compact('a-shop'),
@@ -530,6 +630,12 @@ const doing = {
 };
 const server = http.createServer((q, r) => {
   const [, dir, what] = q.url.split('/');
+  // The end of the made-up Google page: back to where the browser is expected.
+  if (dir === 'do' && what.startsWith('google?')) {
+    const q2 = new URL(q.url, 'http://x').searchParams;
+    r.writeHead(302, { location: `http://127.0.0.1:${q2.get('port')}/?state=${q2.get('state')}&code=made-up` });
+    return void r.end();
+  }
   if (dir === 'do' && doing[what]) doing[what]();
   r.setHeader('content-type', 'application/json');
   r.end(JSON.stringify({ key: publicKey, online: serverOnline, links: links.size, sent: tally }));

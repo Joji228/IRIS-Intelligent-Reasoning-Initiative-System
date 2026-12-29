@@ -36,7 +36,7 @@
     if (!button) return;
     const r = button.getBoundingClientRect();
     const below = window.innerHeight - r.bottom;
-    const up = below < 240 && r.top > below;
+    const up = below < 330 && r.top > below;
     pos = { left: r.left, top: up ? r.top - 6 : r.bottom + 6, width: r.width, up };
     active = Math.max(0, options.findIndex((o) => o.value === value));
     open = true;
@@ -101,7 +101,7 @@
 {#if open}
   <div
     bind:this={list}
-    class="select-list fixed z-[70] max-h-64 overflow-y-auto rounded-xl border border-line-strong bg-elevated p-1 shadow-[var(--shadow-pop)] scroll-thin"
+    class="select-list fixed z-[70] max-h-80 overflow-y-auto rounded-xl border border-line-strong bg-elevated p-1 shadow-[var(--shadow-pop)] scroll-thin"
     class:up={pos.up}
     style:left="{pos.left}px"
     style:top="{pos.top}px"
